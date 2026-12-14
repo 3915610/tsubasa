@@ -39,8 +39,11 @@ jobs:
           for os in linux windows darwin freebsd; do
             GOOS=$os CGO_ENABLED=0 go vet ./...
           done
+          # Built for this machine first: under GOOS, "go run" builds the
+          # checker itself for the other system and cannot start it.
+          go install honnef.co/go/tools/cmd/staticcheck@2026.2.2
           for os in linux windows freebsd; do
-            GOOS=$os CGO_ENABLED=0 go run honnef.co/go/tools/cmd/staticcheck@2026.2.2 ./...
+            GOOS=$os CGO_ENABLED=0 "$(go env GOPATH)/bin/staticcheck" ./...
           done
       - name: release targets build
         run: |
@@ -61,17 +64,21 @@ jobs:
         run: |
           mkdir -p fbsd
           GOOS=freebsd GOARCH=amd64 CGO_ENABLED=0 go build -o fbsd/ ./cmd/tsubasa-tun
+          # A package is under internal/ or, where the tree publishes it, at
+          # the top.
           for p in tun netcfg relay stream link crypto fec; do
-            GOOS=freebsd GOARCH=amd64 CGO_ENABLED=0 go test -c -o fbsd/$p.test ./internal/$p
+            d=internal/$p; [ -d "$d" ] || d=$p
+            GOOS=freebsd GOARCH=amd64 CGO_ENABLED=0 go test -c -o fbsd/$p.test ./$d
           done
       - uses: vmactions/freebsd-vm@v1
         with:
           usesh: true
           run: |
             set -e
+            top=$(pwd)
             for p in tun netcfg relay stream link crypto fec; do
-              [ -f fbsd/$p.test ] || continue
-              echo "== internal/$p"
-              (cd internal/$p && ../../fbsd/$p.test -test.count=1)
+              d=internal/$p; [ -d "$d" ] || d=$p
+              echo "== $d"
+              (cd "$d" && "$top/fbsd/$p.test" -test.count=1)
             done
             sh tools/freebsd/e2e.sh fbsd

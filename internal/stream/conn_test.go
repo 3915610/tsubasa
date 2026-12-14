@@ -8,8 +8,10 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	mrand "math/rand"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -148,6 +150,41 @@ func accept(t *testing.T, c *Conn, within time.Duration) *Stream {
 		t.Fatalf("accept: %v", err)
 	}
 	return s
+}
+
+// timedAttempts is how often, at most, a measurement that depends on the
+// machine keeping time is tried.
+const timedAttempts = 3
+
+// timed runs a measurement of a simulated path. The paths here run in real
+// time: on a machine that is busy, or a small one shared with others, a path
+// delivers late what it was to deliver on time, and a rate or a count comes
+// out wrong for that reason alone. attempt says what it found wrong, or
+// nothing. The test passes once need attempts of timedAttempts have found
+// nothing, and fails, with what the others found, when that many no longer
+// can.
+//
+// need is 1 where the fault a test is for shows at every attempt, and 2
+// where a faulty build gets through an attempt now and then: tried with the
+// faults named at each test.
+func timed(t *testing.T, need int, attempt func() string) {
+	t.Helper()
+	var found []string
+	passed := 0
+	for i := 0; i < timedAttempts && passed+timedAttempts-i >= need; i++ {
+		why := attempt()
+		if why != "" {
+			found = append(found, why)
+			continue
+		}
+		if passed++; passed == need {
+			if len(found) > 0 {
+				t.Logf("%d of %d attempts passed; the others: %s", passed, i+1, strings.Join(found, "; "))
+			}
+			return
+		}
+	}
+	t.Fatalf("%d of %d attempts passed, %d needed: %s", passed, passed+len(found), need, strings.Join(found, "; "))
 }
 
 // A bulk transfer over a lossy, rate-limited path arrives whole and keeps most
@@ -991,6 +1028,10 @@ var resumePath = pathSpec{rate: 40e6 / 8, delay: 115 * time.Millisecond, loss: 0
 // Told the path it is on, a connection starts near its rate: the first 2.5 s
 // of a transfer, which a cold start spends finding the rate, go at it.
 func TestResumeStartsNearTheRememberedRate(t *testing.T) {
+	timed(t, 1, func() string { return resumedStart(t) })
+}
+
+func resumedStart(t *testing.T) string {
 	cold, _ := startWindow(t, resumePath, nil)
 	warm, st := startWindow(t, resumePath, &Resume{Bandwidth: 5e6, MinRTT: 230 * time.Millisecond, Loss: 0.075})
 	t.Logf("first 2.5 s: %.1f Mbit/s cold, %.1f Mbit/s resumed (%s)", cold, warm, st.Resume)
@@ -1004,11 +1045,12 @@ func TestResumeStartsNearTheRememberedRate(t *testing.T) {
 	// application-limited samples for the path's rate and became faster.
 	// Resume not working gives about 1.)
 	if underRace {
-		return // both starts are held back by the detector, not by the path
+		return "" // both starts are held back by the detector, not by the path
 	}
 	if warm < 1.4*cold {
-		t.Fatalf("resumed start %.1f Mbit/s, not 1.4 times the cold start's %.1f", warm, cold)
+		return fmt.Sprintf("resumed start %.1f Mbit/s, not 1.4 times the cold start's %.1f", warm, cold)
 	}
+	return ""
 }
 
 // Told ten times the path's rate, a connection finds out within the
@@ -1057,6 +1099,10 @@ func TestResumeIgnoresAnotherPathsMemory(t *testing.T) {
 // of order: after the first ones found lost turn up, the thresholds widen and
 // data stops being sent again for nothing.
 func TestReorderingWidensTheLossThresholds(t *testing.T) {
+	timed(t, 1, func() string { return reorderedTransfer(t) })
+}
+
+func reorderedTransfer(t *testing.T) string {
 	cl, sv, up, _ := pair(t, pathSpec{rate: 40e6 / 8, delay: 30 * time.Millisecond, queueLimit: 60 * time.Millisecond}, nil)
 	up.mu.Lock()
 	up.slowShare, up.slowExtra = 0.5, 15*time.Millisecond
@@ -1082,8 +1128,9 @@ func TestReorderingWidensTheLossThresholds(t *testing.T) {
 		t.Fatal("no packet found lost turned up: the test reordered nothing")
 	}
 	if float64(int64(st.Lost)-int64(dropped)) > 0.02*float64(sent) {
-		t.Fatalf("%d of %d packets found lost beyond the %d the queue dropped", st.Lost, sent, dropped)
+		return fmt.Sprintf("%d of %d packets found lost beyond the %d the queue dropped", st.Lost, sent, dropped)
 	}
+	return ""
 }
 
 // The widened threshold narrows again once reordering stops, and the count
@@ -1113,6 +1160,10 @@ func TestReorderThresholdNarrowsWhenQuiet(t *testing.T) {
 // Packets a tail repair rebuilt are acknowledged late, but nothing was
 // reordered: on a path that keeps order the loss rules stay as they are.
 func TestRebuiltPacketsAreNotTakenForReordering(t *testing.T) {
+	timed(t, 1, func() string { return rebuiltResponses(t) })
+}
+
+func rebuiltResponses(t *testing.T) string {
 	cl, sv, _, _ := pair(t, pathSpec{rate: 40e6 / 8, delay: 50 * time.Millisecond, loss: 0.15, queueLimit: 100 * time.Millisecond},
 		func(c *Config) { c.TailRepair = true })
 	s, _ := cl.Open("x:1")
@@ -1144,9 +1195,18 @@ func TestRebuiltPacketsAreNotTakenForReordering(t *testing.T) {
 	if rebuilt == 0 {
 		t.Fatal("no packet was rebuilt: the test checks nothing")
 	}
-	if st.Spurious != 0 {
-		t.Fatalf("%d packets taken for reordering on a path that keeps order", st.Spurious)
+	// Under the race detector an ACK is read late now and then, after the
+	// timer of a packet it acknowledges has run out: that packet is found
+	// lost and then seen to have arrived, with no repair in it. The fault
+	// this test is for takes every rebuilt packet so.
+	var allowed uint64
+	if underRace {
+		allowed = rebuilt / 10
 	}
+	if st.Spurious > allowed {
+		return fmt.Sprintf("%d packets taken for reordering on a path that keeps order (%d rebuilt)", st.Spurious, rebuilt)
+	}
+	return ""
 }
 
 // A response that lost twenty of its fifty-odd packets is rebuilt from its
@@ -1155,6 +1215,12 @@ func TestRebuiltPacketsAreNotTakenForReordering(t *testing.T) {
 // the receiver keeps a set it could not yet decode, and the sender waits for
 // the repairs' outcome before taking a covered packet for lost.
 func TestRepairsRebuildAHeavilyDamagedResponse(t *testing.T) {
+	// Two of three: a build whose sender does not wait for the repairs'
+	// outcome got through three of seventeen attempts.
+	timed(t, 2, func() string { return damagedResponse(t) })
+}
+
+func damagedResponse(t *testing.T) string {
 	const oneWay = 50 * time.Millisecond
 	cl, sv, up, down := pair(t, pathSpec{rate: 40e6 / 8, delay: oneWay, loss: 0.2, queueLimit: 100 * time.Millisecond},
 		func(c *Config) { c.TailRepair = true })
@@ -1254,8 +1320,9 @@ func TestRepairsRebuildAHeavilyDamagedResponse(t *testing.T) {
 	}
 	if n != 20 || rebuilt != 20 || lost >= 5 || rl != 1 {
 		t.Logf("server: %s\nclient: %s", sv.Dump(), cl.Dump())
-		t.Fatalf("%d packets lost, %d rebuilt, %d found lost and sent again (reports lost: %d)", n, rebuilt, lost, rl)
+		return fmt.Sprintf("%d packets lost, %d rebuilt, %d found lost and sent again (reports lost: %d)", n, rebuilt, lost, rl)
 	}
+	return ""
 }
 
 // A receiver acknowledges every eighth packet, at a gap, or when its timer
@@ -1294,6 +1361,10 @@ func TestAcknowledgementsAreSparse(t *testing.T) {
 // quarter of the window is checked where nothing is timed
 // (TestAckEveryIsAQuarterOfTheWindow).
 func TestSmallWindowsAskForFrequentAcks(t *testing.T) {
+	timed(t, 1, func() string { return smallWindowTransfer(t) })
+}
+
+func smallWindowTransfer(t *testing.T) string {
 	cl, sv, _, _ := pair(t, pathSpec{rate: 20e6 / 8, delay: 250 * time.Microsecond, queueLimit: 5 * time.Millisecond}, nil)
 	data := randomBytes(4 << 20)
 	s, _ := cl.Open("x:1")
@@ -1307,8 +1378,9 @@ func TestSmallWindowsAskForFrequentAcks(t *testing.T) {
 	mbps := float64(len(data)) * 8 / time.Since(start).Seconds() / 1e6
 	t.Logf("4 MB at %.1f Mbit/s over a 20 Mbit/s path of 0.5 ms; the sender's window %d bytes, the receiver acknowledged every %d packets", mbps, cl.Stats().Cwnd, sv.ackThresh)
 	if mbps < 15 || sv.ackThresh >= ackEvery {
-		t.Fatalf("%.1f Mbit/s over a 20 Mbit/s path, acknowledged every %d packets", mbps, sv.ackThresh)
+		return fmt.Sprintf("%.1f Mbit/s over a 20 Mbit/s path, acknowledged every %d packets", mbps, sv.ackThresh)
 	}
+	return ""
 }
 
 func TestAckEveryIsAQuarterOfTheWindow(t *testing.T) {
