@@ -11,11 +11,11 @@ import "net"
 const udpSocketBuffer = 8 << 20 // 8 MiB
 
 // setUDPBuffers enlarges a wire socket's send/receive buffers. Off Linux there is
-// no privileged override, so this is the OS-capped best effort (Windows honours
-// large UDP buffers without a low default cap).
+// no privileged override, so this is the largest the system will give (Windows
+// honours large UDP buffers without a low default cap).
 func setUDPBuffers(c *net.UDPConn) {
-	_ = c.SetReadBuffer(udpSocketBuffer)
-	_ = c.SetWriteBuffer(udpSocketBuffer)
+	growBuffer(c.SetReadBuffer)
+	growBuffer(c.SetWriteBuffer)
 }
 
 // ListenUDP opens a UDP socket on addr. SO_REUSEPORT multi-worker receive is
