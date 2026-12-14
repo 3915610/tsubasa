@@ -221,7 +221,7 @@ const udpPrefix = "udp:"
 
 // udpFlowIdle closes a UDP flow nothing has crossed for this long, either way:
 // UDP never says it is done.
-var udpFlowIdle = 2 * time.Minute
+const udpFlowIdle = 2 * time.Minute
 
 // serveUDP keeps a UDP socket to target for a stream opened to it, and
 // carries datagrams between the two until the stream closes or the flow has
@@ -243,8 +243,12 @@ func (s *Server) serveUDP(ctx context.Context, str *rstream.Stream, target strin
 	}
 	var last atomic.Int64
 	last.Store(time.Now().UnixNano())
-	idle := func() bool { return time.Since(time.Unix(0, last.Load())) >= udpFlowIdle }
-	tick := min(udpFlowIdle/4, 10*time.Second)
+	idleFor := s.udpIdle
+	if idleFor == 0 {
+		idleFor = udpFlowIdle
+	}
+	idle := func() bool { return time.Since(time.Unix(0, last.Load())) >= idleFor }
+	tick := min(idleFor/4, 10*time.Second)
 	done := make(chan struct{})
 	go func() { // target -> stream
 		defer close(done)

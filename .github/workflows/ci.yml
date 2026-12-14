@@ -65,8 +65,10 @@ jobs:
           mkdir -p fbsd
           GOOS=freebsd GOARCH=amd64 CGO_ENABLED=0 go build -o fbsd/ ./cmd/tsubasa-tun
           # A package is under internal/ or, where the tree publishes it, at
-          # the top.
-          for p in tun netcfg relay stream link crypto fec; do
+          # the top. The stream layer's tests are not among them: they time a
+          # simulated path, which a virtual machine inside a runner is too
+          # slow for, and nothing in them is FreeBSD's.
+          for p in tun netcfg relay link crypto fec; do
             d=internal/$p; [ -d "$d" ] || d=$p
             GOOS=freebsd GOARCH=amd64 CGO_ENABLED=0 go test -c -o fbsd/$p.test ./$d
           done
@@ -76,7 +78,7 @@ jobs:
           run: |
             set -e
             top=$(pwd)
-            for p in tun netcfg relay stream link crypto fec; do
+            for p in tun netcfg relay link crypto fec; do
               d=internal/$p; [ -d "$d" ] || d=$p
               echo "== $d"
               (cd "$d" && "$top/fbsd/$p.test" -test.count=1)

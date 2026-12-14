@@ -487,6 +487,7 @@ type Server struct {
 	streamConns map[streamKey]*serverStreams                             // each client's stream connection (Streams)
 	streamDial  func(ctx context.Context, addr string) (net.Conn, error) // tests: in place of dialStreamTarget
 	udpDial     func(ctx context.Context, addr string) (net.Conn, error) // tests: in place of dialUDPTarget
+	udpIdle     time.Duration                                            // tests: in place of udpFlowIdle
 	streamFails eventLog
 	pathMem     map[pathKey]pathMemory // each client's path, as its last stream connection measured it
 }

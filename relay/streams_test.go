@@ -73,6 +73,11 @@ func tcpSource(ctx context.Context, t testing.TB, n int) string {
 
 // streamPair runs a server taking streams (its dials all going to the echo
 // server, or source.test to a 16 MB download) and a client, the two talking through tap when it is not nil.
+// pairUDPIdle, when a test sets it before streamPair, is how long the pair's
+// server lets a UDP flow sit idle. Only streamPair reads it, on the test's
+// own goroutine: the server's goroutines read their server's field.
+var pairUDPIdle time.Duration
+
 func streamPair(ctx context.Context, t testing.TB, streams bool, tapLoss int) (*Client, *atomic.Int32) {
 	t.Helper()
 	var dials atomic.Int32
@@ -95,6 +100,7 @@ func streamPair(ctx context.Context, t testing.TB, streams bool, tapLoss int) (*
 		var d net.Dialer
 		return d.DialContext(ctx, "udp", udpEcho.String())
 	}
+	srv.udpIdle = pairUDPIdle
 	srv.streamDial = func(ctx context.Context, addr string) (net.Conn, error) {
 		if addr == "unreachable.test:1" {
 			return nil, errors.New("no route")
@@ -379,9 +385,8 @@ func TestStreamsResumeFromTheRememberedPath(t *testing.T) {
 // and what the target sends back comes back; a flow idle for udpFlowIdle is
 // closed, and the client reads its end.
 func TestUDPGoesAsDatagrams(t *testing.T) {
-	old := udpFlowIdle
-	udpFlowIdle = 400 * time.Millisecond
-	defer func() { udpFlowIdle = old }()
+	pairUDPIdle = 400 * time.Millisecond
+	defer func() { pairUDPIdle = 0 }()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cli, _ := streamPair(ctx, t, true, 0)
