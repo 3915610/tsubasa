@@ -66,7 +66,7 @@ func (l *simLink) send(p []byte) error {
 	}
 	l.nextFree = start
 	arrive := start.Add(l.delay)
-	l.mu.Unlock()
+	// Under the lock still: a test sets hold and the slow share under it.
 	extra := time.Duration(0)
 	if l.hold != nil {
 		extra = l.hold(p)
@@ -74,6 +74,7 @@ func (l *simLink) send(p []byte) error {
 	if extra == 0 && l.slowShare > 0 && l.rng.Float64() < l.slowShare {
 		extra = l.slowExtra
 	}
+	l.mu.Unlock()
 	if extra > 0 {
 		cp := append([]byte(nil), p...)
 		time.AfterFunc(time.Until(arrive.Add(extra)), func() {

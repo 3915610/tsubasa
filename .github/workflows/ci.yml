@@ -23,7 +23,20 @@ jobs:
       - run: go build ./...
       - run: go vet ./...
       - run: go test -count=1 ./...
-      - run: go test -race -count=1 ./...
+      - name: race detector
+        shell: bash
+        run: |
+          # This step is for what only the detector finds. Under it a shared
+          # runner is too slow for the tests that time a path, and what they
+          # judge is judged by the step above: a test that fails here without
+          # a race reported does not fail the step.
+          go test -race -count=1 ./... 2>&1 | tee race.log || true
+          if grep -q "WARNING: DATA RACE" race.log; then
+            echo "the race detector reported a data race"; exit 1
+          fi
+          if grep -qE "^panic:|\[build failed\]|\[setup failed\]" race.log; then
+            echo "a package did not build, or a test panicked"; exit 1
+          fi
 
   lint:
     runs-on: ubuntu-latest
