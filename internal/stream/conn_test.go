@@ -1549,3 +1549,111 @@ func isData(p []byte) bool {
 	}
 	return false
 }
+
+// Tail repair coverage must be tracked on the in-flight sentPacket rather than
+// inferred from tailRing membership: once BDP exceeds tailRing (128 packets),
+// an unrepaired packet overwritten in tailRing must still be eligible for
+// reorder detection, while a packet that was actually covered by emitted tail
+// repairs must retain its repairedAt timestamp even after tailRing wraps.
+func TestTailCoverageSurvivesRingWraparound(t *testing.T) {
+	t0 := time.Unix(1_700_000_000, 0)
+
+	// 1. Unrepaired packet x overwritten by x+tailRing must NOT be treated as
+	//    repaired; when acknowledged after being declared lost, reorder widens.
+	c := newConn(Config{Client: true, TailRepair: true, Send: func([]byte) error { return nil }})
+	c.srtt, c.minRTT = 100*time.Millisecond, 100*time.Millisecond
+	c.haveAcked = true
+	payload := make([]byte, 200)
+	for pn := uint64(1); pn <= tailRing+10; pn++ {
+		c.unacked = append(c.unacked, &sentPacket{pn: pn, at: t0, size: len(payload)})
+		c.inflight += len(payload)
+		c.tailOnSent(pn, payload, true, true, t0)
+	}
+	// Slot 1 in tail.ring is now occupied by pn = 1 + tailRing.
+	if c.tail.ring[1%tailRing].pn == 1 {
+		t.Fatalf("expected tail.ring slot for pn=1 to have wrapped")
+	}
+	c.largestAcked = 5 // >= 1 + packetThresh
+	c.detectLost(t0.Add(10 * time.Millisecond))
+	if c.unacked[0] != nil {
+		t.Fatalf("expected pn=1 to be declared lost")
+	}
+	// Late ACK for pn=1 must be recognized as spurious reordering, widening r.widen.
+	if n := c.reo.acked([]ackRange{{lo: 1, hi: 1}}, t0.Add(20*time.Millisecond)); n != 1 || c.reo.widen != 1 {
+		t.Fatalf("after ring wraparound on unrepaired packet: n=%d widen=%d, want 1 and 1", n, c.reo.widen)
+	}
+
+	// 2. Covered packet keeps repairedAt after tailRing wraps; budget-trimmed
+	//    earlier packets and control-only packets in between are NOT marked;
+	//    when all repairs exceed maxPacket nothing is marked and t.sentAt stays zero.
+	var emitted [][]byte
+	c2 := newConn(Config{
+		Client:     true,
+		TailRepair: true,
+		Send:       func(p []byte) error { emitted = append(emitted, append([]byte(nil), p...)); return nil },
+	})
+	c2.srtt, c2.minRTT = 100*time.Millisecond, 100*time.Millisecond
+	c2.tail.lossEWMA = 0.20
+
+	// pn=10 (data), pn=11 (control-only, not in tail.pns), pn=12 (data).
+	p10 := &sentPacket{pn: 10, at: t0, size: 200}
+	p11 := &sentPacket{pn: 11, at: t0, size: 20}
+	p12 := &sentPacket{pn: 12, at: t0, size: 200}
+	c2.unacked = append(c2.unacked, p10, p11, p12)
+	c2.pn = 12
+	c2.tailOnSent(10, payload, true, true, t0)
+	c2.tailOnSent(12, payload, true, true, t0)
+
+	// First try with maxPacket too small for any repair: nothing marked, sentAt stays zero.
+	c2.tail.due = t0.Add(time.Millisecond)
+	c2.tailOnTimer(t0.Add(2*time.Millisecond), 10)
+	if len(emitted) != 0 || !c2.tail.sentAt.IsZero() || !p10.repairedAt.IsZero() || !p12.repairedAt.IsZero() {
+		t.Fatalf("oversize repairs should not mark coverage or advance sentAt")
+	}
+
+	// Now re-queue pns with budget enough for only the last 1 packet (pn=12).
+	c2.tailOnSent(10, payload, true, true, t0)
+	c2.tailOnSent(12, payload, true, true, t0)
+	// Restrict budget so afford == 1 pair (2*(102+36)=276 bytes).
+	c2.tail.budget = 300
+	c2.tail.due = t0.Add(5 * time.Millisecond)
+	tRep := t0.Add(6 * time.Millisecond)
+	c2.tailOnTimer(tRep, 1200)
+	if len(emitted) == 0 {
+		t.Fatalf("expected tail repairs to be emitted")
+	}
+	if !p10.repairedAt.IsZero() {
+		t.Fatalf("budget-trimmed pn=10 was unexpectedly marked repaired")
+	}
+	if !p11.repairedAt.IsZero() {
+		t.Fatalf("control-only pn=11 was unexpectedly marked repaired")
+	}
+	if !p12.repairedAt.Equal(tRep) {
+		t.Fatalf("covered pn=12 repairedAt=%v, want %v", p12.repairedAt, tRep)
+	}
+	// Wrap tail.ring completely past pn=12 and verify detectLost still protects
+	// pn=12 via its repairedAt grace window (skipping count-based loss) and does
+	// not widen reorder when pn=12 is acknowledged late after timing out.
+	for pn := uint64(20); pn < 20+tailRing+5; pn++ {
+		c2.tailOnSent(pn, payload, true, true, tRep.Add(time.Millisecond))
+	}
+	if !p12.repairedAt.Equal(tRep) {
+		t.Fatalf("covered pn=12 lost repairedAt after tailRing wrapped")
+	}
+	c2.inflight = p10.size + p11.size + p12.size
+	c2.haveAcked = true
+	c2.largestAcked = 20 // >= 12 + packetThresh
+	c2.detectLost(tRep.Add(10 * time.Millisecond))
+	if c2.unacked[2] == nil {
+		t.Fatalf("covered pn=12 was prematurely declared lost by packet threshold after tailRing wrapped")
+	}
+	// Advance well past repairedAt + rebuiltRepeat*copyGap + 9/8*srtt -> declared lost,
+	// yet late ACK must NOT widen reorder because pn=12 was covered by tail repairs.
+	c2.detectLost(tRep.Add(time.Second))
+	if c2.unacked[2] != nil {
+		t.Fatalf("expected pn=12 to time out once past repair grace")
+	}
+	if n := c2.reo.acked([]ackRange{{lo: 12, hi: 12}}, tRep.Add(1100*time.Millisecond)); n != 0 || c2.reo.widen != 0 {
+		t.Fatalf("covered pn=12 widened reorder after ring wraparound: n=%d widen=%d", n, c2.reo.widen)
+	}
+}
