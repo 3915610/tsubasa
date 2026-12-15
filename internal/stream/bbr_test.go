@@ -148,6 +148,43 @@ func TestRepairsForAWholeRound(t *testing.T) {
 	}
 }
 
+// repairsFor against its definition, one count of repairs tried after
+// another with roundFails, for every size of round and losses from the least
+// that are protected to more than half; and more packets never need fewer
+// repairs, which the budget's search for the round it can afford relies on.
+func TestRepairsForIsTheFewestThatDo(t *testing.T) {
+	slow := func(p float64, k int) int {
+		for r := 1; r < k; r++ {
+			if roundFails(p, k, r) <= tailFail {
+				return r
+			}
+		}
+		return k
+	}
+	for _, p := range []float64{tailMinLoss, 0.005, 0.01, 0.02, 0.03, 0.05, 0.075, 0.1, 0.133, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.566, 0.61, 0.75, 0.9} {
+		prev := 0
+		for k := 1; k <= tailMax; k++ {
+			got, want := repairsFor(p, k), slow(p, k)
+			if got != want {
+				t.Fatalf("p %.3f k %d: %d pairs, the definition gives %d", p, k, got, want)
+			}
+			if got < prev {
+				t.Fatalf("p %.3f: %d packets need %d pairs, %d packets %d", p, k-1, prev, k, got)
+			}
+			prev = got
+			if r := max(got/2, 1); k > 1 {
+				a, b := roundFailsOf(binomRow(k, p), p, r), roundFails(p, k, r)
+				if d := a - b; d > 1e-9 || d < -1e-9 {
+					t.Fatalf("p %.3f k %d r %d: the round fails with chance %v, the definition gives %v", p, k, r, a, b)
+				}
+			}
+		}
+	}
+	if repairsFor(0, 20) != 1 || repairsFor(1, 20) != 20 || repairsFor(0.2, 1) != 1 || repairsFor(0.2, 0) != 0 {
+		t.Fatal("the edges: no loss, all lost, one packet, none")
+	}
+}
+
 // A first sample from a packet or two with nothing behind them -- 414 bytes
 // a second, as a lone datagram's ACK gave -- is application-limited and
 // leaves the window where it started; one that measured the path, however

@@ -5,6 +5,22 @@ tunnel need in common is not the release number but the **wire protocol
 version** they settle on in the handshake; `-version` on any command prints
 both.
 
+## 1.0.0-rc.2.1 — 2026-12-15
+
+rc.2 with one fault of its streams mended, found by measuring it on a path at
+its worst. Wire protocol 1; nothing changes between the ends.
+
+### Fixed
+
+- **Streams stood still on a path losing a fifth of its packets.** A download
+  through `-streams` over a long path that lost 15 to 30 % of its packets
+  stopped for seconds at a time, the sending end's processor fully busy and
+  almost nothing sent: sizing the repairs for the end of a burst, and keeping
+  count of the bytes to send again, each took time that grew with the loss.
+  Both are done in a few microseconds now. Measured again on such a path,
+  three downloads that had been 51, 29 and 1.2 Mbit/s were 54, 49 and
+  58 Mbit/s.
+
 ## 1.0.0-rc.2 — 2026-12-14
 
 The second release candidate. Wire protocol 1, as before: an rc.1 end and an

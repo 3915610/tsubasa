@@ -179,8 +179,19 @@ func (c *Conn) tailOnTimer(now time.Time, maxPacket int) {
 		// Repairs too few for the packets they cover rebuild none of them:
 		// cover only the last packets that what the budget affords can protect.
 		afford := int(t.budget / float64(2*(e+repairHeader)))
-		for k > 0 && repairsFor(p, k) > afford {
-			k--
+		if repairsFor(p, k) > afford {
+			// The largest round the budget covers: more packets never need
+			// fewer repairs, so it is found by halving.
+			lo, hi := 0, k-1
+			for lo < hi {
+				mid := (lo + hi + 1) / 2
+				if repairsFor(p, mid) <= afford {
+					lo = mid
+				} else {
+					hi = mid - 1
+				}
+			}
+			k = lo
 		}
 		if k == 0 {
 			c.note("tail of %d packets: no budget (%.0f bytes)", len(pns), t.budget)
@@ -227,13 +238,71 @@ func (c *Conn) tailOnTimer(now time.Time, maxPacket int) {
 // lost with chance p. A response is done when its last packet is: what
 // matters is the whole round, not the share of packets rebuilt. Each lost
 // packet takes two repairs (its halves).
+//
+// The chance falls as repairs are added, so the fewest that do are found by
+// halving, and each chance is summed from the two distributions laid out
+// once. (Tried one count after another, term by term, a round of 64 packets
+// on a path losing a fifth took a tenth of a second to size, and the budget
+// below asks for every smaller round in turn: a busy sender stood still.)
 func repairsFor(p float64, k int) int {
-	for r := 1; r < k; r++ {
-		if roundFails(p, k, r) <= tailFail {
-			return r
+	if k <= 1 || p >= 1 {
+		return k
+	}
+	if p <= 0 {
+		return 1
+	}
+	lostOfK := binomRow(k, p)
+	lo, hi := 1, k
+	for lo < hi {
+		r := (lo + hi) / 2
+		if roundFailsOf(lostOfK, p, r) <= tailFail {
+			hi = r
+		} else {
+			lo = r + 1
 		}
 	}
-	return k
+	return lo
+}
+
+// roundFailsOf is roundFails with the chances of each count of packets lost
+// given (binomRow(k, p)).
+func roundFailsOf(lostOfK []float64, p float64, r int) float64 {
+	row := binomRow(2*r, p)
+	// more[m]: the chance that more than m of the 2r repairs are lost.
+	more := row // reused: more[m] = row[m+1] + ... + row[2r]
+	sum := 0.0
+	for m := 2 * r; m >= 0; m-- {
+		x := row[m]
+		more[m] = sum
+		sum += x
+	}
+	fail := 0.0
+	for d := 1; d < len(lostOfK); d++ {
+		pd := lostOfK[d]
+		if pd < 1e-12 {
+			continue
+		}
+		if m := 2*r - 2*d; m < 0 {
+			fail += pd
+		} else {
+			fail += pd * more[m]
+		}
+	}
+	return fail
+}
+
+// binomRow is the chance of each count 0..n of n things lost, each with
+// chance p (0 < p < 1), from one count to the next in logarithms.
+func binomRow(n int, p float64) []float64 {
+	row := make([]float64, n+1)
+	step := math.Log(p) - math.Log1p(-p)
+	lg := float64(n) * math.Log1p(-p)
+	row[0] = math.Exp(lg)
+	for i := 0; i < n; i++ {
+		lg += math.Log(float64(n-i)/float64(i+1)) + step
+		row[i+1] = math.Exp(lg)
+	}
+	return row
 }
 
 // roundFails is the chance that of k packets and 2r repairs, the repairs that

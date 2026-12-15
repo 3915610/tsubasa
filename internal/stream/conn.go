@@ -954,7 +954,13 @@ func (c *Conn) onLost(p *sentPacket) {
 					}
 					s.retxTries[f.off] = min(f.tries+1, maxCopies)
 					s.retx.trimBelow(s.sendBase)
-					for _, a := range s.acked.r {
+					// Of what was just added, what the peer has acknowledged
+					// since does not go again. Nothing else of what is to go
+					// again is acknowledged: an acknowledgement takes its
+					// bytes out. (Every acknowledged range was taken from
+					// the whole set here, for every packet lost: with a
+					// thousand of each, a second of processor per window.)
+					for _, a := range s.acked.overlapping(f.off, f.off+f.len) {
 						s.retx.remove(a.start, a.end)
 					}
 					if f.fin && !s.finAcked {
