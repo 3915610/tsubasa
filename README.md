@@ -179,6 +179,11 @@ traffic between two endpoints you operate; it does not spoof source addresses
 or involve third parties. Don't point it across infrastructure you don't own
 or have permission to use.
 
+## Community
+
+- A group, for questions and talk: <https://t.me/tsubasahub>
+- A channel, for releases and notices: <https://t.me/tsubasafly>
+
 ## License
 
 The [PolyForm Noncommercial License 1.0.0](LICENSE)
