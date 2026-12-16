@@ -19,6 +19,10 @@ Looking for a VPN client for your computer rather than these building blocks?
 **[yamabiko](https://github.com/AFK-in-RL/yamabiko)** is built on tsubasa and adds a network
 adapter, split routing and a desktop panel.
 
+Source-available under the [PolyForm Noncommercial License](LICENSE): free for
+any noncommercial use. It is a release candidate, and its handshake has had no
+review from outside (see *Limits*).
+
 ## Why
 
 On a long international path, losing 5 to 20 % of packets is common, and it
@@ -45,6 +49,45 @@ correction. The single route in that test was a poor one, and routes change:
 three quarters of an hour later, to the same server, one route lost 7.2 % and
 four lost 3.4 %. How each number was measured is in
 [How it works](docs/how-it-works.md).
+
+## Against WireGuard, on a path you can build
+
+`tools/lossbench/lossbench.sh` makes a lossy long path on one Linux machine
+(three network namespaces and netem: 100 Mbit/s, 120 ms round trip, random
+loss each way) and runs the same downloads and the same UDP stream over it
+through WireGuard and through tsubasa. A download cut off after 15 s, in
+Mbit/s, and the bytes the sender put on the wire for each byte delivered:
+
+| loss each way | no tunnel | WireGuard, TCP cubic | WireGuard, TCP BBR | `tsubasa-tun`, TCP BBR | tsubasa, TCP as streams |
+|---|---|---|---|---|---|
+| 0 % | 89.7 ×1.02 | 85.9 ×1.11 | 83.3 ×1.10 | 77.7 ×1.19 | 90.8 ×1.05 |
+| 1 % | 3.0 ×1.04 | 1.4 ×1.11 | 64.8 ×1.12 | 69.8 ×1.32 | 88.5 ×1.07 |
+| 5 % | 0.6 ×1.09 | 0.4 ×1.14 | 44.9 ×1.17 | 62.2 ×1.53 | 81.5 ×1.14 |
+| 10 % | 0.4 ×1.17 | 0.3 ×1.22 | 33.1 ×1.23 | 57.1 ×1.74 | 80.0 ×1.22 |
+| 20 % | 0.1 ×1.26 | 0.0 ×1.63 | 5.3 ×1.44 | 52.3 ×2.12 | 60.2 ×1.43 |
+
+WireGuard with BBR is the fair comparison for a bulk transfer, and to about
+10 % loss it does well. (With cubic inside it, `tsubasa-tun` gave 79.9, 57.2,
+25.2, 5.6 and 2.5: a TCP inside the tunnel still slows at what loss is left
+and at packets that come late, which is what streams are for.) What is not a
+bulk transfer differs more:
+
+- **A 64 kB response** took 126 to 135 ms as a stream at every loss, and
+  480 ms to 3.7 s over TCP, with WireGuard or with no tunnel.
+- **A UDP stream** of 200 packets a second lost 0.6, 5.4, 10.0 and 20.0 %
+  through WireGuard at 1, 5, 10 and 20 % loss, and none through
+  `tsubasa-tun`. That has a price: 1.5 bytes on the wire for each byte
+  carried on the clean path, 2.2 at 5 % loss and 3.1 at 20 %, where
+  WireGuard spends 1.2. A thin stream pays more for its repairs than a full
+  one, because a group of packets is closed early so that its repairs come
+  in time.
+
+These are one run of three that agreed, with the programs of 1.0.0-rc.2.5,
+on a machine of two processors that ran both ends. Run it on yours:
+
+```sh
+sudo tools/lossbench/lossbench.sh ./tsubasa-tun ./yamabiko
+```
 
 ## What it does
 
@@ -89,7 +132,9 @@ four lost 3.4 %. How each number was measured is in
 
 ## Quick start
 
-Build with Go 1.27.3 or later:
+Take the archive for your system from the
+[releases](https://github.com/AFK-in-RL/tsubasa/releases), or build with Go
+1.27.3 or later:
 
 ```sh
 go build ./cmd/...
