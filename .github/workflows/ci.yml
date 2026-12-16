@@ -2,7 +2,8 @@ name: ci
 
 # The tests are run before a push, on the machines the code is written and
 # tried on. What runs here is the least those cannot do: that the tree builds
-# on each system, and what only a Mac can run.
+# on each system, and the adapter's tests that need a Mac. What takes a Mac a
+# quarter of an hour is in mac.yml, and runs when what it tries has changed.
 
 on:
   push:
