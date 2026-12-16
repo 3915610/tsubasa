@@ -95,6 +95,17 @@ both ends. What changes the wire waits for it; this release is repairs.
 - **CONTRIBUTING.md** says what a change from outside should come with and
   on what terms it is taken; the pull request form asks for the same.
 
+### Added after the tag
+
+- **An adapter on macOS.** `tsubasa-tun` and yamabiko had none there. The
+  device is a utun, the routes go through the routing socket as on FreeBSD,
+  and the resolvers are set with `networksetup`. Tested on a Mac as root:
+  a packet out of the device and one back into it; the address, a split
+  tunnel's routes, the IPv6 sink and the resolvers made and taken out;
+  yamabiko's adapter mode end to end. It is in the tree after the tag
+  `v1.0.0-rc.2.5`: yamabiko's macOS archives are built from there, and this
+  release's own macOS archive, built from the tag, has the relays alone.
+
 ## 1.0.0-rc.2.1 — 2026-12-15
 
 rc.2 with one fault of its streams mended, found by measuring it on a path at

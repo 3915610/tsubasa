@@ -68,8 +68,9 @@ four lost 3.4 %. How each number was measured is in
   TCP headers, and switch to that by itself when UDP stops getting through;
   the VPN server also accepts a TLS stream over TCP.
 - **Is a full VPN.** `tsubasa-tun` carries all IP traffic on Linux, Windows
-  and FreeBSD, can make the server an internet gateway, and serves up to 64
-  clients, each with a password and addresses of its own.
+  and FreeBSD, and as a client on macOS; it can make the server an internet
+  gateway, and serves up to 64 clients, each with a password and addresses
+  of its own.
 - **Carries TCP as streams instead of packets** (`-streams` on the VPN
   server). TCP inside a tunnel puts one retransmitting layer on top of
   another. With streams, a connection ends at the client, crosses the tunnel
@@ -164,8 +165,12 @@ builds release archives.
   For real-time UDP on one route without `-fec`, turn it off with
   `-reorder=false`.
 - **Obfuscation removes fixed bytes; it does not imitate any protocol.**
-- **`tsubasa-tun` routes IPv4 only**, on Linux, Windows and FreeBSD. Sending
+- **`tsubasa-tun` routes IPv4 only**, on Linux, Windows, FreeBSD and macOS. Sending
   under TCP headers needs Linux and root. Pacing (`-cc`) is experimental.
+- **The adapter on macOS is new.** Its device and its routes are tested on a
+  Mac as root, and yamabiko's adapter mode has run there end to end;
+  `tsubasa-tun` itself has not been run on a Mac. A Mac is a client: there
+  is no `-gateway` there.
 - **Streams are used by yamabiko**, not by `tsubasa-tun` as a client, and
   carry TCP only: UDP stays in packets, where error correction protects it.
 
