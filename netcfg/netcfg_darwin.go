@@ -47,6 +47,10 @@ func SetupTun(name, addr string, mtu int) error {
 	if _, err := run("ifconfig", name, "inet", own, own, "netmask", mask, "mtu", fmt.Sprint(mtu), "up"); err != nil {
 		return err
 	}
+	// A link-local address, without which the interface has no IPv6 and a
+	// route for IPv6 cannot name it ("network is unreachable"): SinkIPv6
+	// makes one. Where the system has IPv6 off, there is nothing to sink.
+	_, _ = run("ifconfig", name, "inet6", "fe80::1%"+name, "prefixlen", "64")
 	if p.Bits() == 32 {
 		return nil
 	}
