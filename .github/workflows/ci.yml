@@ -1,9 +1,11 @@
 name: ci
 
 # The tests are run before a push, on the machines the code is written and
-# tried on. What runs here is the least those cannot do: that the tree builds
-# on each system, and the adapter's tests that need a Mac. What takes a Mac a
-# quarter of an hour is in mac.yml, and runs when what it tries has changed.
+# tried on. What runs here is that the tree builds: on Linux and on Windows,
+# and for macOS from Linux, because a Mac is the hardest machine to get here
+# and a job that has waited a quarter of an hour for one is cancelled. What
+# needs a Mac itself is in workflows of its own (mac*.yml), which run when
+# what they try has changed.
 
 on:
   push:
@@ -18,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -27,16 +29,9 @@ jobs:
           go-version-file: go.mod
       - run: go build ./...
       - run: go vet ./...
-      # The adapter on macOS, on the system itself: the utun device, the
-      # address and the routes, the resolvers. These tests need root; built
-      # as the runner, run as root.
-      - name: the adapter on macOS, as root
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          failed=0
-          for pkg in $(go list ./... | grep -E '/(tun|netcfg)$' || true); do
-            go test -c -o "$RUNNER_TEMP/adapter.test" "$pkg"
-            sudo "$RUNNER_TEMP/adapter.test" -test.v -test.count=1 -test.run 'Utun|OnMacOS' || failed=1
-          done
-          exit $failed
+      - name: the same for macOS, from Linux
+        if: runner.os == 'Linux'
+        env:
+          GOOS: darwin
+          GOARCH: arm64
+        run: go build ./... && go vet ./...
