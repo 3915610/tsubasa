@@ -59,9 +59,8 @@ const (
 )
 
 type sentRecord struct {
-	pn         uint64
-	b          []byte
-	repairedAt time.Time // when a round of repairs covering it went out
+	pn uint64
+	b  []byte
 }
 
 // tailSender is the sending side's state; the connection's goroutine owns it.
@@ -201,12 +200,11 @@ func (c *Conn) tailOnTimer(now time.Time, maxPacket int) {
 		n = repairsFor(p, k)
 	}
 	first := pns[0]
+	lastPN := pns[len(pns)-1]
 	var bitmap uint64
 	srcs := make([][]byte, 0, 2*k)
 	for _, pn := range pns {
-		r := &t.ring[pn%tailRing]
-		r.repairedAt = now
-		b := r.b
+		b := t.ring[pn%tailRing].b
 		bitmap |= 1 << (pn - first)
 		h := (len(b) + 1) / 2
 		srcs = append(srcs, b[:h], b[h:])
@@ -217,16 +215,35 @@ func (c *Conn) tailOnTimer(now time.Time, maxPacket int) {
 		enc.AddSource(s)
 	}
 	metas, coded := enc.Seal(2 * n) // two halves to a packet: two repairs to a lost one
+	sent := 0
 	for i := range metas {
 		c.pn++
 		b := binary.AppendUvarint(make([]byte, 0, maxPacket), c.pn)
 		b = appendRepair(b, first, bitmap, metas[i].Seed, coded[i])
 		if len(b) > maxPacket {
+			c.pn--
 			continue
 		}
 		t.budget -= float64(len(b))
 		t.repairs++
+		sent++
 		c.emit(now, c.pn, b)
+	}
+	if sent == 0 {
+		return
+	}
+	// Mark only the in-flight packets actually covered by emitted repairs.
+	for i := len(c.unacked) - 1; i >= 0; i-- {
+		p := c.unacked[i]
+		if p == nil {
+			continue
+		}
+		if p.pn < first {
+			break
+		}
+		if p.pn <= lastPN && bitmap&(1<<(p.pn-first)) != 0 {
+			p.repairedAt = now
+		}
 	}
 	t.sentAt = now
 	t.rounds++
@@ -332,23 +349,6 @@ func roundFails(p float64, k, r int) float64 {
 func binomPMF(n, k int, p float64) float64 {
 	lg := func(x int) float64 { v, _ := math.Lgamma(float64(x) + 1); return v }
 	return math.Exp(lg(n) - lg(k) - lg(n-k) + float64(k)*math.Log(p) + float64(n-k)*math.Log1p(-p))
-}
-
-// tailCovers says whether a round of repairs covered packet pn: one the
-// receiver may rebuild, whose acknowledgement may come late. A packet too old
-// to be kept any longer is taken to have been.
-func (c *Conn) tailCovers(pn uint64) bool {
-	r := c.tail.ring[pn%tailRing]
-	return r.pn != pn || !r.repairedAt.IsZero()
-}
-
-// tailRepairedAt is when a round of repairs covering packet pn went out, or
-// zero: none did, or its record is no longer kept.
-func (c *Conn) tailRepairedAt(pn uint64) time.Time {
-	if r := c.tail.ring[pn%tailRing]; r.pn == pn {
-		return r.repairedAt
-	}
-	return time.Time{}
 }
 
 // covered lists the packet numbers a repair set covers.

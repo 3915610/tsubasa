@@ -236,10 +236,11 @@ type sentPacket struct {
 	deliveredAt time.Time
 	firstSentAt time.Time
 	appLimited  bool
-	phase       uint8 // the congestion controller's, when it was sent
-	gapSeen     bool  // an acknowledgement has reported it missing
-	rebuilt     bool  // the peer rebuilt it from repairs
-	copied      bool  // sent in more than one copy (packetCopies)
+	phase       uint8     // the congestion controller's, when it was sent
+	gapSeen     bool      // an acknowledgement has reported it missing
+	rebuilt     bool      // the peer rebuilt it from repairs
+	repairedAt  time.Time // when a round of tail repairs covered it
+	copied      bool      // sent in more than one copy (packetCopies)
 	lastCopyAt  time.Time
 }
 
@@ -907,11 +908,11 @@ func (c *Conn) detectLost(now time.Time) {
 		// response's first round needs -- on a path losing a fifth of its
 		// packets, some ten such rounds for each 64 kB response.
 		ref, countOK := p.at, c.reo.countRule()
-		if at := c.tailRepairedAt(p.pn); !at.IsZero() {
+		if !p.repairedAt.IsZero() {
 			// and the receiver's report of what it rebuilt goes in up to
 			// rebuiltRepeat ACKs a copy's gap apart: one lost, the next
 			// must still be in time.
-			ref, countOK = at.Add(rebuiltRepeat*c.copyGap()), false
+			ref, countOK = p.repairedAt.Add(rebuiltRepeat*c.copyGap()), false
 		}
 		if p.lastCopyAt.After(ref) {
 			// Its last copy went later, after packets the peer has
@@ -927,7 +928,7 @@ func (c *Conn) detectLost(now time.Time) {
 				c.tailOnFate(true)
 			}
 			c.lostCount++
-			c.reo.declared(p.pn, c.tailCovers(p.pn))
+			c.reo.declared(p.pn, !p.repairedAt.IsZero())
 			c.onLost(p)
 			continue
 		}
