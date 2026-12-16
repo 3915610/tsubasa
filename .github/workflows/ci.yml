@@ -23,6 +23,17 @@ jobs:
       - run: go build ./...
       - run: go vet ./...
       - run: go test -count=1 ./...
+      # The adapter on macOS, on the system itself: the utun device, the
+      # address and the routes, the resolvers. These tests need root and are
+      # passed over without it; built as the runner, run as root.
+      - name: the adapter on macOS, as root
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          for pkg in $(go list ./... | grep -E '/(tun|netcfg)$' || true); do
+            go test -c -o "$RUNNER_TEMP/adapter.test" "$pkg"
+            sudo "$RUNNER_TEMP/adapter.test" -test.v -test.count=1 -test.run 'Utun|OnMacOS'
+          done
       - name: race detector
         shell: bash
         run: |

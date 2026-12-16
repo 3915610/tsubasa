@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
-//go:build freebsd
+//go:build freebsd || darwin
 
 package netcfg
 
@@ -50,7 +50,7 @@ func ribRoutes(af int) (map[routeSpec]bool, error) {
 	out := map[routeSpec]bool{}
 	for _, m := range msgs {
 		rm, ok := m.(*route.RouteMessage)
-		if !ok || len(rm.Addrs) <= unix.RTAX_GATEWAY {
+		if !ok || len(rm.Addrs) <= unix.RTAX_GATEWAY || ribSkip(rm.Flags) {
 			continue
 		}
 		r, ok := ribSpec(rm, ifName)
