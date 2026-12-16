@@ -1662,19 +1662,27 @@ func (c *Conn) probeData(b []byte, maxPacket int) ([]byte, []sentFrame) {
 				continue
 			}
 			s.mu.Lock()
-			ok := s.has(f.off, f.len) && !s.acked.covers(f.off, f.off+f.len) && !s.resetSent && !s.resetRecv &&
-				len(b)+streamFrameOverhead+int(f.len) <= maxPacket
-			if ok {
-				b = s.appendBytes(appendStreamHeader(b, f.id, f.off, f.len, f.fin), f.off, f.len)
-				// A probe is one more sending of this data, and is counted as
-				// one: data that was lost once and whose second sending has now
-				// gone a probe timeout unanswered has cost its two round trips,
-				// and goes in copies (packetCopies) as it would had that second
-				// loss been found from acknowledgements. Uncounted, which of
-				// the two found the loss decided whether the third sending was
-				// protected: on a busy machine the timeout often came first.
-				f.tries = min(f.tries+1, maxCopies)
-				frames = append(frames, f)
+			if !s.resetSent && !s.resetRecv {
+				if f.len > 0 && s.has(f.off, f.len) && !s.acked.covers(f.off, f.off+f.len) {
+					if len(b)+streamFrameOverhead+int(f.len) <= maxPacket {
+						b = s.appendBytes(appendStreamHeader(b, f.id, f.off, f.len, f.fin), f.off, f.len)
+						// A probe is one more sending of this data, and is counted as
+						// one: data that was lost once and whose second sending has now
+						// gone a probe timeout unanswered has cost its two round trips,
+						// and goes in copies (packetCopies) as it would had that second
+						// loss been found from acknowledgements. Uncounted, which of
+						// the two found the loss decided whether the third sending was
+						// protected: on a busy machine the timeout often came first.
+						f.tries = min(f.tries+1, maxCopies)
+						frames = append(frames, f)
+					}
+				} else if f.fin && !s.finAcked && len(b)+streamFrameOverhead <= maxPacket {
+					f.off += f.len
+					f.len = 0
+					b = appendStreamHeader(b, f.id, f.off, 0, true)
+					f.tries = min(f.tries+1, maxCopies)
+					frames = append(frames, f)
+				}
 			}
 			s.mu.Unlock()
 		}

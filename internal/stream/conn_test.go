@@ -1549,3 +1549,54 @@ func isData(p []byte) bool {
 	}
 	return false
 }
+
+// probeData must probe an unacknowledged pure FIN (len=0, fin=true), as well
+// as the trailing FIN of a data+FIN frame whose data was already acknowledged,
+// rather than skipping both because rangeset.covers(off, off) returns true.
+func TestPTOProbesPureFIN(t *testing.T) {
+	t0 := time.Unix(1_700_000_000, 0)
+
+	check := func(name string, off, length uint64, finAcked bool, wantProbe bool, wantOff uint64) {
+		t.Helper()
+		var sent [][]byte
+		c := newConn(Config{
+			Client: true,
+			Send:   func(p []byte) error { sent = append(sent, append([]byte(nil), p...)); return nil },
+		})
+		s, err := c.Open(name + ":443")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		s.openSent, s.openAcked = true, true
+		s.writeClosed, s.finSent, s.finAcked = true, true, finAcked
+		s.sendBase, s.sendNext = off+length, off+length
+		s.mu.Unlock()
+		c.unacked = []*sentPacket{
+			{pn: 5, at: t0, size: 16, frames: []sentFrame{{typ: fStream, id: s.id, off: off, len: length, fin: true}}},
+		}
+		c.inflight = 16
+		c.probesDue = 1
+		ok, eliciting := c.sendPacket(t0.Add(time.Second), 1200, true)
+		if !ok || !eliciting || len(sent) != 1 {
+			t.Fatalf("%s: ok=%v eliciting=%v sent=%d", name, ok, eliciting, len(sent))
+		}
+		_, fs, err := parsePacket(sent[0])
+		if err != nil {
+			t.Fatalf("%s: parsePacket: %v", name, err)
+		}
+		gotFIN := false
+		for _, f := range fs {
+			if f.typ == fStream && f.id == s.id && f.off == wantOff && len(f.data) == 0 && f.fin {
+				gotFIN = true
+			}
+		}
+		if gotFIN != wantProbe {
+			t.Fatalf("%s: gotFIN=%v, want %v (frames=%+v)", name, gotFIN, wantProbe, fs)
+		}
+	}
+
+	check("pure-fin", 100, 0, false, true, 100)
+	check("data-acked-fin-unacked", 100, 4, false, true, 104)
+	check("fin-already-acked", 100, 0, true, false, 100)
+}
