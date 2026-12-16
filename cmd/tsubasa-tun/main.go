@@ -62,14 +62,14 @@ func main() {
 	fecTarget := flag.Float64("fec-target", 0.001, "FEC residual-loss budget: the fraction of datagrams the redundancy asked of the peer may still leave unrecovered (0.001 = 99.9% delivered). Repairs are sized for the tail of the measured loss, not its mean; like -fec-min, this governs what you receive")
 	harq := flag.Bool("harq", true, "FEC HARQ: ask the peer for fresh repairs for generations still undecodable, and answer its requests (with -fec; takes effect only when both ends run it; -harq=false turns it off)")
 	ccOn := flag.Bool("cc", false, "EXPERIMENTAL: pace egress with the Copa controller, on the queueing delay towards the peer (see docs/how-it-works.md; set on both ends)")
-	autotune := flag.Duration("autotune", 0, "client: auto-tune CC/FEC params by scorecard, re-tuning this often (0=off; needs -cc and/or -fec)")
-	report := flag.Duration("report", 0, "client: emit a path scorecard every interval (0 disables)")
+	autotune := flag.Duration("autotune", 0, "auto-tune CC/FEC params by scorecard, re-tuning this often (0=off; needs -cc and/or -fec). The client tunes; on a server this only turns on the reports the client measures by")
+	report := flag.Duration("report", 0, "emit a path scorecard every interval (0 disables). The client emits it; on a server this only turns on the reports the client measures by")
 	mtu := flag.Int("mtu", 1452, "max UDP payload to put on the wire")
 	policy := flag.String("policy", "auto", "reshaping policy: auto|padup|split")
 	obfsOn := flag.Bool("obfs", false, "wrap the wire in PSK-keyed obfuscation (set on both ends)")
 	obfsPrefix := flag.String("obfs-prefix", "none", "obfs prefix for this node's egress: none|tls (the peer decodes either, so it need NOT match)")
 	paths := flag.Int("paths", 1, "client: sockets to open to the server, each a path of the one session with a source port of its own. Routers send different source ports over different links, which lose differently: each end measures every path and sends on those that lose least. 1 = one path. UDP transport only")
-	reorder := flag.Bool("reorder", true, "client: resequence the received inner stream so path reordering doesn't make the inner TCP false-retransmit (receiver-local; in-order traffic is unaffected)")
+	reorder := flag.Bool("reorder", true, "resequence the received inner stream so path reordering doesn't make the inner TCP false-retransmit (each end, for what it receives; in-order traffic is unaffected)")
 	reorderHold := flag.Duration("reorder-hold", 0, "how long the receiver holds the datagrams behind a missing one before giving the gap up (0 = the default, 40ms)")
 	transport := flag.String("transport", "udp", "wire transport: udp | faketcp | auto. faketcp carries the wire under TCP headers, for paths that discard UDP (Linux, root). auto (client) starts on UDP and switches to faketcp when UDP looks scrubbed — the server should then be listening faketcp too. faketcp is incompatible with -tcp-listen.")
 	keepalive := flag.Duration("keepalive", 15*time.Second, "client: keepalive interval (0 disables)")
@@ -87,6 +87,7 @@ func main() {
 	password := flag.String("password", "", "PSK password (prefer TSUBASA_PASSWORD env)")
 	verbose := flag.Bool("v", false, "verbose logging")
 	showVersion := flag.Bool("version", false, "print the version and the wire protocol it speaks, and exit")
+	flag.Usage = usageByMode(flag.CommandLine)
 	flag.Parse()
 	if *showVersion {
 		version.Print("tsubasa-tun")
@@ -105,6 +106,9 @@ func main() {
 
 	if err := validateTransportFlags(*mode, *transport, *tcpListen); err != nil {
 		log.Fatal("tsubasa-tun: " + err.Error())
+	}
+	for _, w := range wrongModeFlags(flag.CommandLine, *mode) {
+		log.Printf("tsubasa-tun: %s", w)
 	}
 	if err := validateTCPFlags(*tcpListen, *tcpCert, *tcpKey); err != nil {
 		log.Fatal("tsubasa-tun: " + err.Error())
@@ -180,6 +184,9 @@ func main() {
 	defer stop()
 
 	if *mode == "server" {
+		if w := relay.ObfsWarning(*obfsOn, *listen); w != "" {
+			log.Printf("tsubasa-tun: %s", w)
+		}
 		err := runTunServer(ctx, dev, cfg, tunServerOptions{
 			listen: *listen, transport: *transport, idle: *idle, gateway: *gateway,
 			tunSubnet: tunSubnet, multi: *multi, tcpListen: *tcpListen,
@@ -208,6 +215,9 @@ func main() {
 		a, err := net.ResolveUDPAddr("udp", s)
 		if err != nil {
 			log.Fatalf("tsubasa-tun: resolve server %q: %v", s, err)
+		}
+		if w := relay.ObfsWarning(*obfsOn, s); w != "" {
+			log.Printf("tsubasa-tun: %s", w)
 		}
 		servers = append(servers, a)
 	}

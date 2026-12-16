@@ -93,6 +93,9 @@ func main() {
 		if err != nil {
 			log.Fatalf("tsubasa-client: resolve server %q: %v", s, err)
 		}
+		if w := relay.ObfsWarning(*obfsOn, s); w != "" {
+			log.Printf("tsubasa-client: %s", w)
+		}
 		servers = append(servers, a)
 	}
 	if len(servers) == 0 {

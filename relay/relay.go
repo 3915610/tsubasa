@@ -2438,7 +2438,8 @@ func (c *Client) failoverLoop(ctx context.Context) {
 				if rotate {
 					action = "failing over"
 				}
-				c.cfg.logf("path %v silent %v while active, %s", c.servers[idx], fo.Round(time.Millisecond), action)
+				c.cfg.logf("path %v silent %v while active (last sent %v ago), %s", c.servers[idx],
+					time.Since(rx).Round(time.Millisecond), time.Since(tx).Round(time.Millisecond), action)
 				c.reconnect(rotate)
 			}
 		}

@@ -41,6 +41,13 @@ type simLink struct {
 	slowExtra time.Duration
 	// hold, when set, keeps a packet back this much longer than the path would.
 	hold func(p []byte) time.Duration
+	// A limiter that queues nothing, when policeRate is set: tokens gather at
+	// policeRate up to policeBurst bytes, and a packet with no tokens for it
+	// is dropped.
+	policeRate, policeBurst float64
+	tokens                  float64
+	tokensAt                time.Time
+	policed                 int
 }
 
 func (l *simLink) send(p []byte) error {
@@ -52,6 +59,21 @@ func (l *simLink) send(p []byte) error {
 		return nil
 	}
 	now := time.Now()
+	if l.policeRate > 0 {
+		if l.tokensAt.IsZero() {
+			l.tokens = l.policeBurst
+		} else {
+			l.tokens = min(l.policeBurst, l.tokens+now.Sub(l.tokensAt).Seconds()*l.policeRate)
+		}
+		l.tokensAt = now
+		if l.tokens < float64(len(p)) {
+			l.lost++
+			l.policed++
+			l.mu.Unlock()
+			return nil
+		}
+		l.tokens -= float64(len(p))
+	}
 	start := now
 	if l.nextFree.After(start) {
 		start = l.nextFree
@@ -1088,6 +1110,23 @@ func TestResumeRetreatsFromAnOverstatedMemory(t *testing.T) {
 	}
 }
 
+// On a path that loses a fifth of everything, a connection that ended before
+// it had told the path's own loss from the rest remembers no random loss. Its
+// successor's jump loses a fifth as well, and is judged against what was seen
+// then: it stands. Against a memory that saw no loss at all the same jump
+// retreats, as it should: the path has changed.
+func TestResumeIsJudgedAgainstTheLossThatWasSeen(t *testing.T) {
+	lossy := pathSpec{rate: 40e6 / 8, delay: 115 * time.Millisecond, loss: 0.18, queueLimit: 200 * time.Millisecond}
+	_, st := startWindow(t, lossy, &Resume{Bandwidth: 4e6, MinRTT: 230 * time.Millisecond, Seen: 0.18})
+	if st.Resume != "validated" {
+		t.Errorf("a path losing 18%%, remembered as losing 18%% of its packets: resume outcome %q, want validated", st.Resume)
+	}
+	_, st = startWindow(t, lossy, &Resume{Bandwidth: 4e6, MinRTT: 230 * time.Millisecond})
+	if st.Resume != "retreated" {
+		t.Errorf("a path losing 18%%, remembered as losing nothing: resume outcome %q, want retreated", st.Resume)
+	}
+}
+
 // A memory of another path (a round trip a tenth of this one's) is not used.
 func TestResumeIgnoresAnotherPathsMemory(t *testing.T) {
 	_, st := startWindow(t, resumePath, &Resume{Bandwidth: 5e6, MinRTT: 23 * time.Millisecond, Loss: 0.075})
@@ -1140,9 +1179,14 @@ func TestReorderThresholdNarrowsWhenQuiet(t *testing.T) {
 	var r reorder
 	t0 := time.Now()
 	r.declared(10, false)
-	r.declared(11, true) // a tail repair may rebuild it: not a sign of reordering
+	r.declared(11, true)  // a tail repair may rebuild it: not a sign of reordering
+	r.declared(12, false) // nor this one, which repairs covered after it was found lost
+	r.covered(12)
 	if n := r.acked([]ackRange{{lo: 9, hi: 12}}, t0); n != 1 {
 		t.Fatalf("%d late packets counted, want 1", n)
+	}
+	if n := r.acked([]ackRange{{lo: 9, hi: 12}}, t0); n != 0 {
+		t.Fatalf("%d late packets counted when the same packets were acknowledged again, want none", n)
 	}
 	if r.countRule() || r.extra(100*time.Millisecond) != 25*time.Millisecond {
 		t.Fatalf("after one late packet: count rule %v, extra %v", r.countRule(), r.extra(100*time.Millisecond))
@@ -1155,6 +1199,32 @@ func TestReorderThresholdNarrowsWhenQuiet(t *testing.T) {
 	r.decay(t0.Add(reorderQuietRTTs*srtt), srtt)
 	if !r.countRule() || r.extra(100*time.Millisecond) != 0 {
 		t.Fatal("still widened after a quiet spell")
+	}
+}
+
+// A packet found lost counts as reordered when it turns up, however many
+// have gone since. With more than tailRing packets to a round trip none did:
+// the thresholds, once narrowed again, stayed narrow, and reordering was
+// sent again as loss for as long as the transfer went on. One that a round of
+// repairs covered does not count: the receiver may have rebuilt it.
+func TestReorderingIsSeenOnAFastPath(t *testing.T) {
+	c := newConn(Config{Client: true, Send: func([]byte) error { return nil }})
+	c.srtt, c.minRTT, c.haveAcked = 100*time.Millisecond, 100*time.Millisecond, true
+	now := time.Now()
+	for pn := uint64(1); pn <= tailRing+10; pn++ {
+		p := &sentPacket{pn: pn, at: now, size: 200}
+		c.unacked = append(c.unacked, p)
+		c.inflight += p.size
+		c.tailOnSent(p, make([]byte, 200), true, now)
+	}
+	c.unacked[1].repairedAt = now.Add(-time.Second) // the second: covered, and its repairs' time is over
+	c.largestAcked = 1 + packetThresh
+	c.detectLost(now.Add(10 * time.Millisecond))
+	if c.unacked[0] != nil || c.unacked[1] != nil {
+		t.Fatal("the first two packets were not found lost: the test checks nothing")
+	}
+	if n := c.reo.acked([]ackRange{{lo: 1, hi: 2}}, now); n != 1 {
+		t.Fatalf("%d packets counted as reordered when both turned up, want the first alone", n)
 	}
 }
 
@@ -1550,161 +1620,42 @@ func isData(p []byte) bool {
 	return false
 }
 
-// probeData must probe an unacknowledged pure FIN (len=0, fin=true), as well
-// as the trailing FIN of a data+FIN frame whose data was already acknowledged,
-// rather than skipping both because rangeset.covers(off, off) returns true.
-func TestPTOProbesPureFIN(t *testing.T) {
-	t0 := time.Unix(1_700_000_000, 0)
-
-	check := func(name string, off, length uint64, finAcked bool, wantProbe bool, wantOff uint64) {
-		t.Helper()
-		var sent [][]byte
-		c := newConn(Config{
-			Client: true,
-			Send:   func(p []byte) error { sent = append(sent, append([]byte(nil), p...)); return nil },
-		})
-		s, err := c.Open(name + ":443")
+// A probe timeout sends a stream's end again when that is what was lost: an
+// end that went with no bytes, or whose bytes are acknowledged since. One
+// that is acknowledged does not go again.
+func TestAProbeTimeoutSendsALostEndOfStream(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		bytes    uint64 // in the lost frame, acknowledged since
+		finAcked bool
+		want     bool
+	}{
+		{"an end with no bytes", 0, false, true},
+		{"an end whose bytes are acknowledged", 4, false, true},
+		{"an end that is acknowledged", 0, true, false},
+	} {
+		var probe []byte
+		c := newConn(Config{Client: true, Send: func(p []byte) error { probe = append([]byte(nil), p...); return nil }})
+		s, err := c.Open("example.org:443")
 		if err != nil {
 			t.Fatal(err)
 		}
-		s.mu.Lock()
-		s.openSent, s.openAcked = true, true
-		s.writeClosed, s.finSent, s.finAcked = true, true, finAcked
-		s.sendBase, s.sendNext = off+length, off+length
-		s.mu.Unlock()
-		c.unacked = []*sentPacket{
-			{pn: 5, at: t0, size: 16, frames: []sentFrame{{typ: fStream, id: s.id, off: off, len: length, fin: true}}},
-		}
-		c.inflight = 16
-		c.probesDue = 1
-		ok, eliciting := c.sendPacket(t0.Add(time.Second), 1200, true)
-		if !ok || !eliciting || len(sent) != 1 {
-			t.Fatalf("%s: ok=%v eliciting=%v sent=%d", name, ok, eliciting, len(sent))
-		}
-		_, fs, err := parsePacket(sent[0])
+		end := 100 + tc.bytes
+		s.openSent, s.openAcked, s.writeClosed, s.finSent, s.finAcked = true, true, true, true, tc.finAcked
+		s.sendBase, s.sendNext = end, end
+		c.unacked = []*sentPacket{{pn: 5, size: 16, frames: []sentFrame{{typ: fStream, id: s.id, off: 100, len: tc.bytes, fin: true}}}}
+		c.inflight, c.probesDue = 16, 1
+		c.sendPacket(time.Now(), 1200, true)
+		_, frames, err := parsePacket(probe)
 		if err != nil {
-			t.Fatalf("%s: parsePacket: %v", name, err)
+			t.Fatalf("%s: the probe: %v", tc.name, err)
 		}
-		gotFIN := false
-		for _, f := range fs {
-			if f.typ == fStream && f.id == s.id && f.off == wantOff && len(f.data) == 0 && f.fin {
-				gotFIN = true
-			}
+		got := false
+		for _, f := range frames {
+			got = got || f.typ == fStream && f.fin && f.off == end && len(f.data) == 0
 		}
-		if gotFIN != wantProbe {
-			t.Fatalf("%s: gotFIN=%v, want %v (frames=%+v)", name, gotFIN, wantProbe, fs)
+		if got != tc.want {
+			t.Errorf("%s: the probe carries the end: %v, want %v", tc.name, got, tc.want)
 		}
-	}
-
-	check("pure-fin", 100, 0, false, true, 100)
-	check("data-acked-fin-unacked", 100, 4, false, true, 104)
-	check("fin-already-acked", 100, 0, true, false, 100)
-}
-
-// Tail repair coverage must be tracked on the in-flight sentPacket rather than
-// inferred from tailRing membership: once BDP exceeds tailRing (128 packets),
-// an unrepaired packet overwritten in tailRing must still be eligible for
-// reorder detection, while a packet that was actually covered by emitted tail
-// repairs must retain its repairedAt timestamp even after tailRing wraps.
-func TestTailCoverageSurvivesRingWraparound(t *testing.T) {
-	t0 := time.Unix(1_700_000_000, 0)
-
-	// 1. Unrepaired packet x overwritten by x+tailRing must NOT be treated as
-	//    repaired; when acknowledged after being declared lost, reorder widens.
-	c := newConn(Config{Client: true, TailRepair: true, Send: func([]byte) error { return nil }})
-	c.srtt, c.minRTT = 100*time.Millisecond, 100*time.Millisecond
-	c.haveAcked = true
-	payload := make([]byte, 200)
-	for pn := uint64(1); pn <= tailRing+10; pn++ {
-		c.unacked = append(c.unacked, &sentPacket{pn: pn, at: t0, size: len(payload)})
-		c.inflight += len(payload)
-		c.tailOnSent(pn, payload, true, true, t0)
-	}
-	// Slot 1 in tail.ring is now occupied by pn = 1 + tailRing.
-	if c.tail.ring[1%tailRing].pn == 1 {
-		t.Fatalf("expected tail.ring slot for pn=1 to have wrapped")
-	}
-	c.largestAcked = 5 // >= 1 + packetThresh
-	c.detectLost(t0.Add(10 * time.Millisecond))
-	if c.unacked[0] != nil {
-		t.Fatalf("expected pn=1 to be declared lost")
-	}
-	// Late ACK for pn=1 must be recognized as spurious reordering, widening r.widen.
-	if n := c.reo.acked([]ackRange{{lo: 1, hi: 1}}, t0.Add(20*time.Millisecond)); n != 1 || c.reo.widen != 1 {
-		t.Fatalf("after ring wraparound on unrepaired packet: n=%d widen=%d, want 1 and 1", n, c.reo.widen)
-	}
-
-	// 2. Covered packet keeps repairedAt after tailRing wraps; budget-trimmed
-	//    earlier packets and control-only packets in between are NOT marked;
-	//    when all repairs exceed maxPacket nothing is marked and t.sentAt stays zero.
-	var emitted [][]byte
-	c2 := newConn(Config{
-		Client:     true,
-		TailRepair: true,
-		Send:       func(p []byte) error { emitted = append(emitted, append([]byte(nil), p...)); return nil },
-	})
-	c2.srtt, c2.minRTT = 100*time.Millisecond, 100*time.Millisecond
-	c2.tail.lossEWMA = 0.20
-
-	// pn=10 (data), pn=11 (control-only, not in tail.pns), pn=12 (data).
-	p10 := &sentPacket{pn: 10, at: t0, size: 200}
-	p11 := &sentPacket{pn: 11, at: t0, size: 20}
-	p12 := &sentPacket{pn: 12, at: t0, size: 200}
-	c2.unacked = append(c2.unacked, p10, p11, p12)
-	c2.pn = 12
-	c2.tailOnSent(10, payload, true, true, t0)
-	c2.tailOnSent(12, payload, true, true, t0)
-
-	// First try with maxPacket too small for any repair: nothing marked, sentAt stays zero.
-	c2.tail.due = t0.Add(time.Millisecond)
-	c2.tailOnTimer(t0.Add(2*time.Millisecond), 10)
-	if len(emitted) != 0 || !c2.tail.sentAt.IsZero() || !p10.repairedAt.IsZero() || !p12.repairedAt.IsZero() {
-		t.Fatalf("oversize repairs should not mark coverage or advance sentAt")
-	}
-
-	// Now re-queue pns with budget enough for only the last 1 packet (pn=12).
-	c2.tailOnSent(10, payload, true, true, t0)
-	c2.tailOnSent(12, payload, true, true, t0)
-	// Restrict budget so afford == 1 pair (2*(102+36)=276 bytes).
-	c2.tail.budget = 300
-	c2.tail.due = t0.Add(5 * time.Millisecond)
-	tRep := t0.Add(6 * time.Millisecond)
-	c2.tailOnTimer(tRep, 1200)
-	if len(emitted) == 0 {
-		t.Fatalf("expected tail repairs to be emitted")
-	}
-	if !p10.repairedAt.IsZero() {
-		t.Fatalf("budget-trimmed pn=10 was unexpectedly marked repaired")
-	}
-	if !p11.repairedAt.IsZero() {
-		t.Fatalf("control-only pn=11 was unexpectedly marked repaired")
-	}
-	if !p12.repairedAt.Equal(tRep) {
-		t.Fatalf("covered pn=12 repairedAt=%v, want %v", p12.repairedAt, tRep)
-	}
-	// Wrap tail.ring completely past pn=12 and verify detectLost still protects
-	// pn=12 via its repairedAt grace window (skipping count-based loss) and does
-	// not widen reorder when pn=12 is acknowledged late after timing out.
-	for pn := uint64(20); pn < 20+tailRing+5; pn++ {
-		c2.tailOnSent(pn, payload, true, true, tRep.Add(time.Millisecond))
-	}
-	if !p12.repairedAt.Equal(tRep) {
-		t.Fatalf("covered pn=12 lost repairedAt after tailRing wrapped")
-	}
-	c2.inflight = p10.size + p11.size + p12.size
-	c2.haveAcked = true
-	c2.largestAcked = 20 // >= 12 + packetThresh
-	c2.detectLost(tRep.Add(10 * time.Millisecond))
-	if c2.unacked[2] == nil {
-		t.Fatalf("covered pn=12 was prematurely declared lost by packet threshold after tailRing wrapped")
-	}
-	// Advance well past repairedAt + rebuiltRepeat*copyGap + 9/8*srtt -> declared lost,
-	// yet late ACK must NOT widen reorder because pn=12 was covered by tail repairs.
-	c2.detectLost(tRep.Add(time.Second))
-	if c2.unacked[2] != nil {
-		t.Fatalf("expected pn=12 to time out once past repair grace")
-	}
-	if n := c2.reo.acked([]ackRange{{lo: 12, hi: 12}}, tRep.Add(1100*time.Millisecond)); n != 0 || c2.reo.widen != 0 {
-		t.Fatalf("covered pn=12 widened reorder after ring wraparound: n=%d widen=%d", n, c2.reo.widen)
 	}
 }

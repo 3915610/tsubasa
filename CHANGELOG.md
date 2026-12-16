@@ -5,6 +5,96 @@ tunnel need in common is not the release number but the **wire protocol
 version** they settle on in the handshake; `-version` on any command prints
 both.
 
+## 1.0.0-rc.2.5 — 2026-12-16
+
+rc.2.1 with what has been mended since, and the last package before rc.3.
+Wire protocol 1; nothing changes between the ends. An rc.2.5 end and an
+rc.2.1 end were run against each other both ways: over UDP in packets and in
+streams, under TCP headers (`-transport faketcp`), and over the TCP listener.
+
+rc.3 will carry streams in another way, and its streams will need rc.3 at
+both ends. What changes the wire waits for it; this release is repairs.
+
+### Fixed
+
+- **An idle stream connection kept a processor busy.** With a keepalive set,
+  a connection whose last stream had closed woke again at once, over and
+  over, until the idle timeout closed it two minutes on; a client between
+  links, with no packet size to send by, did the same. rc.2 and rc.2.1 have
+  this. On a real path, an idle rc.2.1 client on a machine of two processors
+  took 40 s of processor time in 30 s; this one takes 0.03 s.
+- **Behind a limiter that drops what is over its rate, a stream sent several
+  times what arrived.** The rate estimate held the limiter's saved-up burst
+  for ten rounds, the copies of twice-lost data went besides what the pacing
+  allowed, and the loss this made read as the path's own, to be made up for
+  with more. The estimate now comes down when a startup has overrun its
+  path, copies have an allowance, and loss that rises with the rate is told
+  from loss that does not. On a real path limited to about 9 Mbit/s the
+  server put 2.6 to 3.1 bytes on the wire for each byte of a 14 MB download
+  that arrived, and now puts 1.7 to 1.9; the download takes as long as it
+  did.
+- **A connection's first responses waited for lost packets.** The repairs
+  that go after a burst are sized by the loss the connection has seen, and
+  that measure took some five responses to form; until then a 64 kB response
+  that lost a packet near its end waited a round trip for it, or a probe
+  timeout. The measure is now the mean of what has been seen so far. On the
+  same real path, of the first six responses of a new connection, over four
+  connections: 19 of 24 took more than 450 ms before, 7 of 24 now, four of
+  those the very first, which nothing protects yet.
+- **A client that came back did not start from what the path had shown.** A
+  connection from an address the server has measured starts near the rate it
+  remembers. On a path losing a fifth of its packets the start was judged
+  against no loss at all and taken back every time, and the measures kept
+  were five seconds old. In a lab path (60 Mbit/s, 220 ms, 18 % loss) the
+  first 3 s after a reconnect carried 5.7 to 11.5 MB before and 8.7 to
+  12.3 MB now; a first connection carries 4.3 to 5.3 MB.
+- **ProbeRTT did not end.** The rate control's state for measuring the round
+  trip anew, once entered, kept the sender at half its window for good. It
+  was entered seldom, which is why it went unseen: a stream sent at a
+  twentieth of the path's rate whose records, ten seconds in, arrived 800 ms
+  late and stayed so. (Found here and, independently, by aborkun in pull
+  request 5.)
+- **On a fast path, reordering was sent again as loss.** Packets that arrive
+  out of order, as those spread over several paths do, widen the loss
+  thresholds once the first ones found lost turn up. With more than 128
+  packets to a round trip none was seen to turn up, and once the thresholds
+  had narrowed again they stayed narrow. A transfer at 40 Mbit/s over two
+  paths 15 ms apart fell to half its rate for five seconds in every twenty,
+  sending 21.8 MB for 12.5 MB read; it now holds 38 to 41 Mbit/s throughout.
+  (Pull request 6, by aborkun.)
+- **A stream's end, lost, waited a round trip more than it had to.** A probe
+  timeout passed over an end that had gone with no bytes and sent a PING in
+  its place. Over a round trip of 200 ms the far end read such an end 815 ms
+  after it was written, and now reads it after 615 ms. (Pull request 7, by
+  aborkun.)
+- **The record of what was sent forgot at random.** Each packet sent on a
+  path is noted, so that a report of how it fared gives a round trip. The
+  notes were a map that, once full, dropped one at random at every send: a report 5,000 packets behind found its packet's note 65 % of
+  the time. They are now the last 16,384 sends, each in its place, and a
+  send costs 12 ns where it cost 80. (Reported, with the remedy, by aborkun
+  in pull request 3.)
+- **Calibration took chance for a drop window where much is lost.** A size
+  was held to be dropped when two requests of three probes each brought
+  nothing, which at high loss happens to sizes the path passes. It is now
+  held so when the loss measured in the same flights no longer explains it.
+  Over 50,000 simulated runs at each loss: one wrong answer in 1,200 at 20 %,
+  one in a hundred at 30 % and one in nineteen at 40 % before; none at 20 %,
+  one in 50,000 at 30 % and one in 4,300 at 40 % now.
+- **Packages.** The winget manifests put the folder on PATH, so that the
+  panel finds its libraries; Chocolatey versions carry no dot in the
+  pre-release label (`1.0.0-rc2-5`), and its manifests a title, an icon and
+  links to the documentation.
+
+### Changed
+
+- **Warnings at start.** Every command says so when it runs the wire to or
+  from another machine without `-obfs`, and `tsubasa-tun` when an option is
+  set that its mode does not read (issue 2).
+- **`tsubasa-tun -h` lists the options by the mode that reads them:** both,
+  the client only, the server only (issue 2).
+- **CONTRIBUTING.md** says what a change from outside should come with and
+  on what terms it is taken; the pull request form asks for the same.
+
 ## 1.0.0-rc.2.1 — 2026-12-15
 
 rc.2 with one fault of its streams mended, found by measuring it on a path at

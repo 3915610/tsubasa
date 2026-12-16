@@ -22,6 +22,19 @@ REPO = "https://github.com/AFK-in-RL/%s"
 ARCHIVE = re.compile(r"^(?P<prog>tsubasa|yamabiko)-(?P<ver>.+)-(?P<os>[a-z0-9]+)-(?P<arch>[a-z0-9]+)\.(tar\.gz|zip)$")
 
 
+
+def choco_version(v):
+    """The version as Chocolatey's community repository takes it: a pre-release
+    label there begins with a letter and has no dots (rc.2 -> rc2, rc.2.1 ->
+    rc2-1), and such labels still sort in order."""
+    core, _, pre = v.partition("-")
+    if not pre:
+        return v
+    head, *rest = pre.split(".")
+    if rest and rest[0].isdigit():
+        head += rest.pop(0)
+    return core + "-" + "-".join([head] + rest)
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("version")
@@ -52,7 +65,7 @@ def main():
 
     fill = dict(keys)
     fill["VERSION"] = a.version
-    fill["VERSION_CHOCO"] = a.version.replace("-rc.", "-rc")
+    fill["VERSION_CHOCO"] = choco_version(a.version)
     fill["VERSION_TERMUX"] = a.version.replace("-", "~", 1)
     fill["DATE"] = a.date
     if a.src_sha256:

@@ -125,6 +125,11 @@ func main() {
 	if err := upCfg.Validate(); err != nil {
 		log.Fatalf("tsubasa-middle: upstream config: %v", err)
 	}
+	for _, a := range []string{*listen, *next} {
+		if w := relay.ObfsWarning(*obfsOn, a); w != "" {
+			log.Printf("tsubasa-middle: %s", w)
+		}
+	}
 	conn, err := relay.ListenUDP(*listen, *workers > 1)
 	if err != nil {
 		log.Fatalf("tsubasa-middle: listen: %v", err)

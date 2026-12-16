@@ -69,6 +69,9 @@ func main() {
 	if *upstream == "" {
 		log.Fatal("tsubasa-server: -upstream is required")
 	}
+	if w := relay.ObfsWarning(*obfsOn, *listen); w != "" {
+		log.Printf("tsubasa-server: %s", w)
+	}
 	pw, err := relay.Password(*password)
 	if err != nil {
 		log.Fatalf("tsubasa-server: %v", err)
