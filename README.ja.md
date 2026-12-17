@@ -78,6 +78,15 @@ TSUBASA_PASSWORD='…' tsubasa-tun -mode client -tun-addr 10.9.0.2/24 \
 
 設定したルート、NAT、フォワーディングは、終了時に元に戻ります。パスワードは `ps` に表示されないよう、`TSUBASA_PASSWORD` から読みます。
 
+**[yamabiko](https://github.com/AFK-in-RL/yamabiko/blob/main/README.ja.md) の出口にする場合。** yamabiko は自分のコンピュータで使うクライアントで、トンネルを通す通信と通さない通信を振り分けます。出口側に必要なのはこれだけです（Linux、root 権限）。
+
+```sh
+TSUBASA_PASSWORD='a long random secret' \
+  tsubasa-tun -mode server -tun-addr 10.9.0.1/24 -gateway -fec -obfs -streams
+```
+
+[`deploy/exit.toml.example`](deploy/exit.toml.example) は同じ内容を設定ファイル（`tsubasa-tun -config FILE`）にしたもので、各行に説明があり、対になるクライアント側の `yamabiko.toml` も載せてあります。常時動かすためのユニットは `deploy/systemd/` にあります。
+
 ## プログラム
 
 | プログラム | 動かす場所 | 役割 |

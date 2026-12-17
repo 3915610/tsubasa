@@ -171,6 +171,20 @@ TSUBASA_PASSWORD='…' tsubasa-tun -mode client -tun-addr 10.9.0.2/24 \
 The routes, NAT and forwarding it sets up are removed when it exits. The
 password is read from `TSUBASA_PASSWORD` so that it does not show in `ps`.
 
+**Or be the far end of [yamabiko](https://github.com/AFK-in-RL/yamabiko),** the client for a
+computer: it decides what goes through the tunnel and what stays, and at the
+far end it needs this and nothing else (Linux, as root):
+
+```sh
+TSUBASA_PASSWORD='a long random secret' \
+  tsubasa-tun -mode server -tun-addr 10.9.0.1/24 -gateway -fec -obfs -streams
+```
+
+[`deploy/exit.toml.example`](deploy/exit.toml.example) is the same as a
+config file (`tsubasa-tun -config FILE`), each line explained, with the
+client's `yamabiko.toml` that goes with it; `deploy/systemd/` has a unit to
+keep it running.
+
 ## The programs
 
 | program | where it runs | what it does |
