@@ -47,6 +47,21 @@ const (
 // them, or there is no session yet.
 var ErrNoStreams = errors.New("relay: the server does not take streams")
 
+// ErrOldStreams is the ErrNoStreams of a server of 1.0.0-rc.2: it takes that
+// release's streams, whose packets are not the ones this build reads.
+var ErrOldStreams = fmt.Errorf("%w this build reads: it is 1.0.0-rc.2 to rc.2.5, and both ends need 1.0.0-rc.3 or later", ErrNoStreams)
+
+// noStreams is why the current session carries no streams.
+func (c *Client) noStreams() error {
+	c.mu.Lock()
+	l := c.link
+	c.mu.Unlock()
+	if l != nil && l.PeerAnnounced(crypto.CapOldStream) && !l.Has(crypto.CapStream) {
+		return ErrOldStreams
+	}
+	return ErrNoStreams
+}
+
 // ---- server ----
 
 type streamKey struct {
@@ -73,6 +88,9 @@ type serverStreams struct {
 // one for a token not seen before.
 func (s *Server) onStream(ctx context.Context, ss *serverSession, ev link.Event) {
 	if !s.cfg.Streams {
+		if up, ok := ss.upstream().(bareUpstream); ok {
+			up.bareUp(ev.Token, ev.Data) // not a stream of this server's: payload it carries, sent bare
+		}
 		return
 	}
 	k := streamKey{ss.key, ev.Token}
@@ -108,15 +126,20 @@ func (s *Server) newServerStreams(ctx context.Context, k streamKey, ss *serverSe
 			sendBatch = func(pkts [][]byte) error { return s.sendStreamBatch(st, token, pkts) }
 		}
 		st.conn = rstream.New(rstream.Config{
-			Client:      false,
-			Send:        func(p []byte) error { return s.sendStream(st, token, p) },
-			SendBatch:   sendBatch,
-			MaxPacket:   func() int { return st.cur.Load().link.MaxStreamPayload() },
-			InitialRTT:  ss.link.MinRTT(),
-			IdleTimeout: streamIdle,
-			TailRepair:  !s.cfg.NoTailRepair,
-			Resume:      resume,
-			Logf:        s.cfg.logf,
+			Client:       false,
+			Send:         func(p []byte) error { return s.sendStream(st, token, p) },
+			SendBatch:    sendBatch,
+			MaxPacket:    func() int { return st.cur.Load().link.MaxStreamPayload() },
+			InitialRTT:   ss.link.MinRTT(),
+			Reserve:      s.streamReserve(st),
+			Arrived:      func() (uint64, uint64) { return st.cur.Load().link.Arrived() },
+			IdleTimeout:  streamIdle,
+			TailRepair:   !s.cfg.NoTailRepair,
+			StreamWindow: s.cfg.StreamWindow,
+			ConnWindow:   s.cfg.ConnWindow,
+			SendBuffer:   s.cfg.StreamSendBuffer,
+			Resume:       resume,
+			Logf:         s.cfg.logf,
 		})
 		s.streamConns[k] = st
 		go s.acceptStreams(ctx, k, st)
@@ -132,16 +155,21 @@ func (s *Server) sendStream(st *serverStreams, token uint32, p []byte) error {
 	if err != nil {
 		return err
 	}
-	ss.touch(0, nil)
+	ss.sent.Add(1)
 	peer, _ := ss.snapshot()
-	_, err = s.writeTo(ss, w, peer)
+	w, peer = s.outbound(ss, w, peer)
+	if bw, ok := s.conn.(bareWriter); ok {
+		_, err = bw.writeBareToUDP(w, peer) // the wire is a chain's: its hops repair no stream packet
+		return err
+	}
+	_, err = s.conn.WriteToUDP(w, peer)
 	return err
 }
 
 // sendStreamBatch seals stream packets and sends them in one system call.
 func (s *Server) sendStreamBatch(st *serverStreams, token uint32, pkts [][]byte) error {
 	ss := st.cur.Load()
-	ss.touch(0, nil)
+	ss.sent.Add(1)
 	peer, _ := ss.snapshot()
 	st.wires, st.addrs = st.wires[:0], st.addrs[:0]
 	var firstErr error
@@ -406,7 +434,7 @@ type DatagramFlow interface {
 // server keeps a UDP socket.
 func (c *Client) OpenUDP(addr string) (DatagramFlow, error) {
 	if !c.DatagramsAvailable() {
-		return nil, ErrNoStreams
+		return nil, c.noStreams()
 	}
 	cs := c.streamConn()
 	if cs == nil {
@@ -420,7 +448,7 @@ func (c *Client) OpenUDP(addr string) (DatagramFlow, error) {
 // the server cannot reach shows as a reset on the first Read.
 func (c *Client) OpenStream(addr string) (net.Conn, error) {
 	if !c.StreamsAvailable() {
-		return nil, ErrNoStreams
+		return nil, c.noStreams()
 	}
 	cs := c.streamConn()
 	if cs == nil {
@@ -471,22 +499,42 @@ func (c *Client) streamConn() *clientStreams {
 	initRTT := time.Duration(0)
 	c.mu.Lock()
 	if c.link != nil {
-		initRTT = c.link.MinRTT()
+		// With no measured round trip, the handshake's: without either a
+		// stream's first probe timeout is the default's 900 ms, on any path.
+		if initRTT = c.link.MinRTT(); initRTT == 0 {
+			initRTT = c.link.HandshakeRTT()
+		}
 	}
 	c.mu.Unlock()
 	cs.conn = rstream.New(rstream.Config{
-		Client:      true,
-		Send:        func(p []byte) error { return c.sendStream(cs.token, p) },
-		MaxPacket:   c.maxStreamPacket,
-		InitialRTT:  initRTT,
-		IdleTimeout: streamIdle,
-		Keepalive:   streamKeepalive,
-		TailRepair:  !c.cfg.NoTailRepair,
-		Logf:        c.cfg.logf,
+		Client:       true,
+		Send:         func(p []byte) error { return c.sendStream(cs.token, p) },
+		MaxPacket:    c.maxStreamPacket,
+		InitialRTT:   initRTT,
+		Reserve:      c.streamReserve(),
+		Arrived:      c.arrived,
+		IdleTimeout:  streamIdle,
+		Keepalive:    streamKeepalive,
+		TailRepair:   !c.cfg.NoTailRepair,
+		StreamWindow: c.cfg.StreamWindow,
+		ConnWindow:   c.cfg.ConnWindow,
+		SendBuffer:   c.cfg.StreamSendBuffer,
+		Logf:         c.cfg.logf,
 	})
 	c.streams = cs
 	traceStream(c.cfg.logf, "to the exit", cs.conn)
 	return cs
+}
+
+// arrived is the current session's count of the server's packets.
+func (c *Client) arrived() (got, of uint64) {
+	c.mu.Lock()
+	l := c.link
+	c.mu.Unlock()
+	if l == nil {
+		return 0, 0
+	}
+	return l.Arrived()
 }
 
 func (c *Client) maxStreamPacket() int {
@@ -512,12 +560,20 @@ func (c *Client) sendStream(token uint32, p []byte) error {
 		return err
 	}
 	c.up.Add(uint64(len(p)))
+	if bw, ok := tun.(bareWire); ok {
+		_, err = bw.writeBare(w) // the wire is a chain's: its hops repair no stream packet
+		return err
+	}
 	_, err = tun.Write(w)
 	return err
 }
 
 // onStream hands a stream packet from the server to the stream connection.
 func (c *Client) onStream(ev link.Event) {
+	if bare, ok := c.app.(barePort); ok {
+		bare.bareIn(ev.Token, ev.Data) // not a stream of this client's: payload its application carries, sent bare
+		return
+	}
 	c.streamMu.Lock()
 	cs := c.streams
 	c.streamMu.Unlock()

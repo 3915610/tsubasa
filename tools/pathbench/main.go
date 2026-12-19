@@ -44,6 +44,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -56,6 +57,9 @@ var (
 		"plain":      {},
 		"fec":        {"-fec"},
 		"fec-noharq": {"-fec", "-harq=false"},
+		// the same tunnels under the QUIC look, in the obfuscation's place
+		"quic":     {},
+		"quic-fec": {"-fec"},
 	}
 )
 
@@ -66,9 +70,12 @@ const (
 
 // An arm may be given more than once, as name#2, name#3: the same tunnel on
 // another port, to see how much two identical tunnels differ on this path.
-// name@N is the arm with N paths (the client's -paths N).
+// name@N is the arm with N paths (the client's -paths N). name+N is the arm
+// with its server on N ports, 2 to 8 (-listen :FIRST-LAST), whose client
+// then looks for the flows that lose least each way: name@N+M#2 has all three.
 func kind(arm string) string {
 	arm, _, _ = strings.Cut(arm, "#")
+	arm, _, _ = strings.Cut(arm, "+")
 	arm, _, _ = strings.Cut(arm, "@")
 	return arm
 }
@@ -76,10 +83,22 @@ func kind(arm string) string {
 // clientFlagsOf is what only the client is given: the number of paths.
 func clientFlagsOf(arm string) []string {
 	arm, _, _ = strings.Cut(arm, "#")
+	arm, _, _ = strings.Cut(arm, "+")
 	if _, paths, ok := strings.Cut(arm, "@"); ok {
 		return []string{"-paths", paths}
 	}
 	return nil
+}
+
+// portsOf is how many ports the arm's server listens on.
+func portsOf(arm string) int {
+	arm, _, _ = strings.Cut(arm, "#")
+	if _, n, ok := strings.Cut(arm, "+"); ok {
+		if v, err := strconv.Atoi(n); err == nil && v >= 2 && v <= 8 {
+			return v
+		}
+	}
+	return 1
 }
 
 type config struct {
@@ -87,6 +106,10 @@ type config struct {
 	Client     hostCfg  `json:"client"`
 	Server     hostCfg  `json:"server"`
 	BasePort   int      `json:"base_port"`
+	Look       *struct {
+		Name string `json:"name"`
+		Site string `json:"site"`
+	} `json:"look"`
 }
 
 type hostCfg struct {
@@ -95,8 +118,24 @@ type hostCfg struct {
 	Address string   `json:"address"`
 }
 
+// wireOf is how the arm's wire is shaped, as flags for one end: obfuscated,
+// or for the quic arms the QUIC look, whose site and name come from the
+// config's "look".
+func wireOf(arm string, cfg *config, server bool) ([]string, error) {
+	if !strings.HasPrefix(kind(arm), "quic") {
+		return obfs, nil
+	}
+	if cfg.Look == nil {
+		return nil, fmt.Errorf(`arm %q needs "look": {"name": ..., "site": "host:port"} in the config`, arm)
+	}
+	if server {
+		return []string{"-look", "quic", "-look-site", cfg.Look.Site}, nil
+	}
+	return []string{"-look", "quic", "-look-name", cfg.Look.Name}, nil
+}
+
 func unitOf(arm string) string {
-	return strings.NewReplacer("#", "-", "@", "-p").Replace(arm)
+	return strings.NewReplacer("#", "-", "@", "-p", "+", "-n").Replace(arm)
 }
 
 func logf(format string, a ...any) {
@@ -426,7 +465,7 @@ func previous(dir string, p profile, arms []string, thisFile string) (string, []
 
 func main() {
 	configPath := flag.String("config", "", "the hosts and ports (see config.example.json)")
-	armList := flag.String("arms", "plain,fec,fec-noharq", "comma-separated, from: plain, fec, fec-noharq; name#2 repeats an arm, name@N gives it N paths")
+	armList := flag.String("arms", "plain,fec,fec-noharq", "comma-separated, from: plain, fec, fec-noharq, quic, quic-fec; name#2 repeats an arm, name@N gives it N paths, name+N puts its server on N ports (2 to 8)")
 	rounds := flag.Int("rounds", 0, "times each arm is measured")
 	rate := flag.Float64("rate", 0, "datagrams per second")
 	size := flag.Int("size", 0, "datagram size, bytes")
@@ -460,6 +499,10 @@ func main() {
 	b, err := os.ReadFile(*configPath)
 	fail(err)
 	fail(json.Unmarshal(b, &cfg))
+	for _, a := range arms {
+		_, err := wireOf(a, &cfg, false)
+		fail(err)
+	}
 	ssh := func(h hostCfg) *host {
 		return &host{argv: append(append([]string{"ssh"}, cfg.SSHOptions...), h.SSH...), dir: h.Dir}
 	}
@@ -468,6 +511,9 @@ func main() {
 	sport, lport := map[string]int{}, map[string]int{}
 	for i, a := range arms {
 		sport[a], lport[a] = cfg.BasePort+i, cfg.BasePort+20+i
+		if portsOf(a) > 1 { // a range of its own, eight wide, above the single ports
+			sport[a] = cfg.BasePort + 40 + 8*i
+		}
 	}
 	load := profile{Rate: *rate, Size: *size, Duration: *duration}
 	lifetime := 120 + *rounds*len(arms)*(*duration+15)
@@ -504,11 +550,16 @@ func main() {
 		if err := server.start(ctx, unit+"-echo", lifetime, []string{"./lossprobe", "-mode", "echo", "-listen", fmt.Sprintf("127.0.0.1:%d", echoPort)}, nil); err != nil {
 			return err
 		}
-		ends := func(a string, head ...string) []string {
-			return append(append(append(head, "-v"), obfs...), armFlags[kind(a)]...)
+		ends := func(a string, isServer bool, head ...string) []string {
+			w, _ := wireOf(a, &cfg, isServer)
+			return append(append(append(head, "-v"), w...), armFlags[kind(a)]...)
 		}
 		for _, a := range arms {
-			argv := ends(a, "./tsubasa-server", "-listen", fmt.Sprintf(":%d", sport[a]), "-upstream", fmt.Sprintf("127.0.0.1:%d", echoPort))
+			listen := fmt.Sprintf(":%d", sport[a])
+			if n := portsOf(a); n > 1 {
+				listen = fmt.Sprintf(":%d-%d", sport[a], sport[a]+n-1)
+			}
+			argv := ends(a, true, "./tsubasa-server", "-listen", listen, "-upstream", fmt.Sprintf("127.0.0.1:%d", echoPort))
 			if err := server.start(ctx, unit+"-srv-"+unitOf(a), lifetime, argv, env); err != nil {
 				return err
 			}
@@ -516,14 +567,16 @@ func main() {
 		nft := []string{"nft add table inet tsu_pb", "nft 'add chain inet tsu_pb out { type filter hook output priority 0; }'",
 			"nft 'add chain inet tsu_pb in { type filter hook input priority 0; }'"}
 		for _, a := range arms {
-			nft = append(nft, fmt.Sprintf("nft add rule inet tsu_pb out ip daddr %s udp dport %d counter", addr, sport[a]),
-				fmt.Sprintf("nft add rule inet tsu_pb in ip saddr %s udp sport %d counter", addr, sport[a]))
+			for p := sport[a]; p < sport[a]+portsOf(a); p++ {
+				nft = append(nft, fmt.Sprintf("nft add rule inet tsu_pb out ip daddr %s udp dport %d counter", addr, p),
+					fmt.Sprintf("nft add rule inet tsu_pb in ip saddr %s udp sport %d counter", addr, p))
+			}
 		}
 		if _, err := client.sh(ctx, strings.Join(nft, " && "), time.Minute, nil, true); err != nil {
 			return err
 		}
 		for _, a := range arms {
-			argv := append(ends(a, "./tsubasa-client", "-listen", fmt.Sprintf("127.0.0.1:%d", lport[a]), "-server", fmt.Sprintf("%s:%d", addr, sport[a])), clientFlagsOf(a)...)
+			argv := append(ends(a, false, "./tsubasa-client", "-listen", fmt.Sprintf("127.0.0.1:%d", lport[a]), "-server", fmt.Sprintf("%s:%d", addr, sport[a])), clientFlagsOf(a)...)
 			if err := client.start(ctx, unit+"-cli-"+unitOf(a), lifetime, argv, env); err != nil {
 				return err
 			}
@@ -564,7 +617,12 @@ func main() {
 				return wire{}, err
 			}
 			got, err := counters([]byte(listing))
-			return got[sport[a]], err
+			var sum wire // over the arm's ports
+			for p := sport[a]; p < sport[a]+portsOf(a); p++ {
+				w := got[p]
+				sum.OutPkts, sum.OutBytes, sum.InPkts, sum.InBytes = sum.OutPkts+w.OutPkts, sum.OutBytes+w.OutBytes, sum.InPkts+w.InPkts, sum.InBytes+w.InBytes
+			}
+			return sum, err
 		}
 		for rnd := 0; rnd < *rounds; rnd++ {
 			first := rnd % len(arms) // no arm always goes first
@@ -588,7 +646,8 @@ func main() {
 				if err != nil {
 					return err
 				}
-				r.Flags = append(append([]string{}, obfs...), armFlags[kind(a)]...)
+				w, _ := wireOf(a, &cfg, false)
+				r.Flags = append(append([]string{}, w...), armFlags[kind(a)]...)
 				r.Wire = &wire{after.OutPkts - before.OutPkts, after.OutBytes - before.OutBytes, after.InPkts - before.InPkts, after.InBytes - before.InBytes}
 				rows = append(rows, r)
 				line, _ := json.Marshal(r)

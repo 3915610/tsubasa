@@ -44,9 +44,9 @@ func TestAnArmIsSummedOverItsRoundsAndHeldAgainstThePlainOne(t *testing.T) {
 		aRow("plain", 1000, 140, 240, 480000), aRow("fec", 1000, 4, 230, 590000),
 		aRow("plain", 1000, 60, 230, 480000),
 	}
-	sum := summarise(rows, []string{"plain", "fec", "fec-noharq"})
+	sum := summarise(rows, []string{"plain", "fec", "quic"})
 	near := func(got *float64, want float64) bool { return got != nil && math.Abs(*got-want) < 1e-9 }
-	p, f, q := sum["plain"], sum["fec"], sum["fec-noharq"]
+	p, f, q := sum["plain"], sum["fec"], sum["quic"]
 	if p.rounds != 3 || p.sent != 3000 || p.lost != 300 || !near(p.loss, 10) || !near(p.p50, 230) || !near(p.wirePerApp, 1.2) {
 		t.Errorf("plain: %+v", p)
 	}

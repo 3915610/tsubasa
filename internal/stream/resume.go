@@ -79,7 +79,7 @@ func (c *Conn) crStart(r *Resume) {
 		return
 	}
 	c.cr = careful{state: crRecon, hint: *r, outcome: "waiting"}
-	c.tailRemembered(max(r.Seen, r.Loss))
+	c.loss.remember(max(r.Seen, r.Loss))
 }
 
 // crCheck moves Careful Resume along; the loop calls it at the start of each
@@ -115,19 +115,24 @@ func (c *Conn) crPhaseNow(limited bool) uint8 {
 	return c.cc.phase(limited)
 }
 
-// crFate records what became of a packet sent unvalidated, and, once all of
-// them are accounted for, judges the jump.
-func (c *Conn) crFate(p *sentPacket, lost bool) {
+// crFate records what became of a packet sent unvalidated -- so much of it
+// delivered, so much lost, as its share of what a report settled -- and,
+// once all of them are accounted for, judges the jump.
+func (c *Conn) crFate(p *sentPacket, delivered, lost float64) {
 	cr := &c.cr
 	if p.phase != crPhase {
 		return
 	}
-	if lost {
-		cr.fate.lost += float64(p.size)
-	} else {
-		cr.fate.delivered += float64(p.size)
-	}
-	if cr.state != crValidating || cr.fate.lost+cr.fate.delivered < cr.sent {
+	cr.fate.lost += lost
+	cr.fate.delivered += delivered
+	c.crJudge()
+}
+
+// crJudge judges the jump once every packet sent unvalidated is accounted
+// for.
+func (c *Conn) crJudge() {
+	cr := &c.cr
+	if cr.state != crValidating || cr.fate.lost+cr.fate.delivered < cr.sent-0.5 || cr.fate.lost+cr.fate.delivered == 0 {
 		return
 	}
 	loss := cr.fate.lost / (cr.fate.lost + cr.fate.delivered)
@@ -158,7 +163,7 @@ func (b *bbr) jump(r Resume, rtt time.Duration) {
 		b.minRTT = rtt
 	}
 	if r.Loss > 0 && b.fateRuns == 0 {
-		b.lossDown, b.fateRuns = min(r.Loss, maxRandomLoss), 1
+		b.lossDown, b.fateRuns = r.Loss, 1
 	}
 	b.mode, b.pacingGain, b.cwndGain = bbrStartup, 1, 2
 	b.hold = true
