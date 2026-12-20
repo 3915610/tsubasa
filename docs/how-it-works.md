@@ -764,8 +764,8 @@ packets addressed to one client go this way: nothing is sent to all of them.
 The tunnel carries IPv6 beside IPv4: a second address after a comma
 (`-tun-addr 10.9.0.2/24,fd09::2/64`, a network of the same kind at both ends)
 gives the TUN an IPv6 address, and `-routes` takes IPv6 networks, `::/0` among
-them. That has run on Linux, FreeBSD and Windows; on macOS it is written
-and not yet run. `-gateway` (Linux, FreeBSD) forwards and masquerades the
+them. That has run on Linux, FreeBSD and Windows; on macOS the address and
+the routes have passed their test on a Mac. `-gateway` (Linux, FreeBSD) forwards and masquerades the
 IPv6 network too. A Linux
 host that forwards IPv6 stops taking router advertisements, which may be
 where the server's own IPv6 route comes from; the gateway keeps them coming

@@ -52,7 +52,7 @@ func main() {
 	listen := flag.String("listen", ":15300", "server: address to listen on. HOST:FIRST-LAST listens on a range of ports (64 at most) as one: a client of this build then tries flows to any of them over UDP and keeps, for each way, the ones that lose least, and makes a new session on one that answers when its port stops answering (fake-TCP too)")
 	server := flag.String("server", "", "client: tsubasa-tun server address(es), comma-separated for failover")
 	ifname := flag.String("tun", "tsub0", "TUN interface name")
-	tunAddr := flag.String("tun-addr", "", "TUN interface address in CIDR, e.g. 10.9.0.2/24 (required). An IPv6 one may follow a comma, and the tunnel then carries IPv6 too: 10.9.0.2/24,fd09::2/64, a network of the same kind at both ends (run on Linux, FreeBSD and Windows; on macOS written and not yet run)")
+	tunAddr := flag.String("tun-addr", "", "TUN interface address in CIDR, e.g. 10.9.0.2/24 (required). An IPv6 one may follow a comma, and the tunnel then carries IPv6 too: 10.9.0.2/24,fd09::2/64, a network of the same kind at both ends (run on Linux, FreeBSD and Windows; on macOS the address and routes passed their test on a Mac)")
 	tunMTU := flag.Int("tun-mtu", 1380, "TUN interface MTU (keep below the wire MTU minus tsubasa overhead)")
 	window := flag.String("window", "auto", "drop window as IPv4 total length LO-HI; 'auto' discovers it")
 	calibrate := flag.Bool("calibrate", true, "client: self-calibrate the drop window + path MTU")

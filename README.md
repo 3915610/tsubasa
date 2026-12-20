@@ -252,9 +252,10 @@ builds release archives.
   QUIC look imitates how a browser's connection opens and the form of its
   packets, not how a browser behaves afterwards.
 - **`tsubasa-tun` routes IPv4**, on Linux, Windows, FreeBSD and macOS. IPv6
-  beside it has run on Linux, FreeBSD and Windows; on macOS it is written
-  and not yet run. yamabiko refuses IPv6 while its
-  tunnel is up, or carries it where its config says so (run on Linux and FreeBSD). Sending
+  beside it has run on Linux, FreeBSD and Windows; on macOS its address and
+  routes have passed their test on a Mac. yamabiko refuses IPv6 while its
+  tunnel is up, or carries it where its config says so (run on Linux and
+  FreeBSD). Sending
   under TCP headers needs Linux and root. Pacing (`-cc`) is experimental.
 - **The adapter on macOS is new.** Its device and its routes are tested on a
   Mac as root, and yamabiko's adapter mode has run there end to end;

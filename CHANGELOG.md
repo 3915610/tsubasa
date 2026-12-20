@@ -35,8 +35,9 @@ the release and that version both.
   keeps them coming on that interface, and puts both back as they were on
   exit. FreeBSD's gateway does the same with pf, the IPv6 network leaving as
   the address of the interface of the IPv6 default route. Run on Linux,
-  FreeBSD and Windows; on macOS the address and the routes are written and
-  not yet run (a test of them waits for a Mac to run on). Windows and macOS
+  FreeBSD and Windows; on macOS the address and the routes have passed
+  their test on a Mac, as root (CI's runner, after the tag), and
+  `tsubasa-tun` itself has not run there. Windows and macOS
   are clients: neither is a gateway. yamabiko carries it too, with
   `route.ipv6 = "tunnel"` (its changelog).
   - Run with real devices in network namespaces of one Linux host, a server
@@ -91,7 +92,8 @@ the release and that version both.
   system took it for the loopback's: the client stopped with `1 requested
   routes missing after install` and left the wrong route behind. It is
   written in the system's own form now. Found and run on FreeBSD 14.5; on
-  macOS a test of it waits for a Mac to run on.
+  macOS such a route, written on a utun and read back, passed its test on a
+  Mac (after the tag).
 - **Two sessions of one inner address: the one that is still there is
   answered.** A server of several clients sent what was for an inner address
   to the session that had first sent from it last, and never looked again.
