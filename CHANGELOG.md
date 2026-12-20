@@ -12,6 +12,33 @@ What two ends of a tunnel settle in the handshake is still the **wire
 protocol version** and what each can do; `-version` on any command prints
 the release and that version both.
 
+## 300.05 — 2026-12-20
+
+Nothing on the wire changed: 300.05 and 300.04 or 1.0.0-rc.3 work together
+as those two do.
+
+### Changed
+
+- **Error correction on AVX-512 with GFNI reads each packet once for up to
+  four repairs or lost pieces, and where it lies.** The stream layer codes
+  each packet as two halves. Making a stripe's repairs read every half once
+  a repair, after the sender had copied the stripe out for its first;
+  rebuilding read every half that arrived once for each half lost, or
+  copied them all first. Now up to four repairs, or four missing halves, are
+  made in one reading, and halves of up to four lengths (a stripe's have
+  two) are read where they lie; others are copied first. The packet layer's
+  rebuilding goes the same way. On a Ryzen 9 9950X3D, one core, stripes of
+  packets of 1201 bytes:
+
+  | | 300.04 | 300.05 |
+  |---|---|---|
+  | a stripe of 64 packets sent, with 28 repairs | 43 µs | 10.7 µs |
+  | a stripe of 256 sent, with 28 repairs | 176 µs | 33 µs |
+  | 1 lost packet rebuilt, of 64 / of 256 | 4.5 / 16.7 µs | 1.7 / 4.7 µs |
+  | 4 rebuilt, of 64 / of 256 | 19.5 / 67–88 µs | 6.0 / 12.7 µs |
+
+  The other kernels do as they did.
+
 ## 300.04 — 2026-12-20
 
 ### Added
