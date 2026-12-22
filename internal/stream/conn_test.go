@@ -1641,6 +1641,57 @@ func TestThePathIsToldHowLongThePacingHeldTheSenderBack(t *testing.T) {
 	}
 }
 
+// Trailing data that arrives after a stream is closed locally triggers a reset,
+// and must still be credited as received and consumed so the peer's connection
+// window is not permanently short by that segment.
+func TestTrailingDataAfterCloseCreditsConnectionWindow(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	c := newConn(Config{})
+	s := c.peerStream(1)
+	if s == nil {
+		t.Fatal("peerStream(1) returned nil")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	seg := make([]byte, 1200)
+	c.onStreamData(s, 0, seg, true)
+	c.queueWindowUpdates(now)
+
+	check := func(stage string) {
+		t.Helper()
+		s.mu.Lock()
+		recvHigh, consumed, readLen, resetSent := s.recvHigh, s.consumed, s.readQ.len(), s.resetSent
+		s.mu.Unlock()
+		if recvHigh != 1200 || c.connRecvd != 1200 || consumed != 1200 || c.connConsumed != 1200 {
+			t.Fatalf("%s: recvHigh=%d connRecvd=%d consumed=%d connConsumed=%d, want all 1200",
+				stage, recvHigh, c.connRecvd, consumed, c.connConsumed)
+		}
+		if readLen != 0 {
+			t.Fatalf("%s: readQ len = %d, want 0", stage, readLen)
+		}
+		if !resetSent {
+			t.Fatalf("%s: resetSent = false, want true", stage)
+		}
+		resets := 0
+		for _, f := range c.ctrl {
+			if f.typ == fReset && f.id == 1 && f.code == resetStopped {
+				resets++
+			}
+		}
+		if resets != 1 {
+			t.Fatalf("%s: queued resets = %d, want 1", stage, resets)
+		}
+	}
+	check("after trailing segment")
+
+	// A duplicate copy of the same segment must not double-count or emit another reset.
+	c.onStreamData(s, 0, seg, true)
+	c.queueWindowUpdates(now)
+	check("after duplicate trailing segment")
+}
+
 // namesWhole says whether a packet's report names a stripe whole.
 func namesWhole(p []byte) bool {
 	_, _, fs, err := parsePacket(p)
