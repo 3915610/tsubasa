@@ -154,6 +154,7 @@ func main() {
 
 	log.Printf("tsubasa-client: %s -> %v | window %s (wire [%d,%d]) | calibrate=%v | fec=%v | mtu %d | policy %s",
 		conn.LocalAddr(), servers, *window, win.Lo, win.Hi, *calibrate, *fecOn, *mtu, pol)
+	relay.WarnPackets("tsubasa-client", "tsubasa-client and tsubasa-server have none", "use yamabiko here, and tsubasa-tun with -streams at the server")
 	client := relay.NewMultiClient(conn, servers, cfg, *keepalive)
 	if err := client.Start(ctx); err != nil {
 		log.Fatalf("tsubasa-client: %v", err)

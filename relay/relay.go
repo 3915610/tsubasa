@@ -60,6 +60,10 @@ type Config struct {
 	CC        bool           // pace application datagrams at the path's rate (implies Measure)
 	Report    time.Duration  // Client: emit a scorecard every interval (0 = off)
 	OnReport  func(string)   // Client: sink for rendered scorecards (default: Logger)
+	// OnSession (clients), if set, is told whether a session just made carries
+	// streams: of the first, and of any that differs from the last in that or
+	// in the server it is with.
+	OnSession func(server string, streams bool)
 	// Inner is the inner networks a client holds: its adapter's addresses.
 	// It says them to a server of several clients when its session is made,
 	// which then sends it what is for them before it has sent anything.
@@ -1957,6 +1961,7 @@ type Client struct {
 	lastHS    time.Time
 	wayOut    net.IP        // the local address the session was made from (watchWayOut)
 	sessionOf string        // the server the session is with
+	told      string        // what OnSession was last told (hsMu)
 	exp       explorer      // the flows it tries (exploreLoop)
 	asked     chan struct{} // closed when something first waits for a datagram to ride and none may come: ackLoop sees to it
 	askedOnce sync.Once
@@ -3050,6 +3055,17 @@ func (c *Client) install(d dialed) {
 	if old != nil && oldLink != nil && sameServer {
 		l.InheritFEC(oldLink) // what the server asked of the old session holds for this one: see fecLoops
 		l.InheritRate(oldLink)
+	}
+	if f := c.cfg.OnSession; f != nil {
+		streams := l.Has(crypto.CapStream)
+		if now := fmt.Sprint(server, streams); now != c.told {
+			c.told = now
+			name := server.String()
+			if c.cfg.carry != nil {
+				name = "the chain's end"
+			}
+			f(name, streams)
+		}
 	}
 	if len(c.cfg.Inner) > 0 {
 		l.SayAddrs(c.cfg.Inner) // goes with the keepalive below, or by itself

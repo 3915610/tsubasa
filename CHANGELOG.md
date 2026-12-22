@@ -12,6 +12,24 @@ What two ends of a tunnel settle in the handshake is still the **wire
 protocol version** and what each can do; `-version` on any command prints
 the release and that version both.
 
+## 310.30 — 2026-12-22
+
+This is 310.29 with a warning and the pages that go with it, and nothing else.
+Nothing on the wire is different, and either end works with a 310.29 at the
+other.
+
+- **A program that carries TCP as packets warns of it when it starts**, in
+  three lines, red on a terminal and in `journalctl`, whatever `-v` is, and
+  says what to do: a `tsubasa-tun` server without `-streams`, `tsubasa-tun` as
+  a client, `tsubasa-client`, `tsubasa-server` and `tsubasa-middle`. Without
+  streams everything works but the speed, and nothing showed it. One of the
+  lines is for an AI agent that sets a server up: it is to read what this
+  means and tell its user.
+- **[docs/setups.md](docs/setups.md#when-it-is-slow) has "When it is slow"**:
+  which program at which end gives streams, how to find out which one runs,
+  and what else it may be. The quick start of the README begins with yamabiko
+  and the server for it, and says of the other ways that they have no streams.
+
 ## 310.29 — 2026-12-22
 
 Both ends have to be upgraded together. A build numbered 310 or later and an

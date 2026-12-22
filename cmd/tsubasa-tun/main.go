@@ -300,6 +300,9 @@ func main() {
 			cfg.Carried = &relay.Carried{Conn: last, PSK: chainKey}
 			log.Printf("tsubasa-tun server: the last hop of chains that carry sessions comes to %s", last.LocalAddr())
 		}
+		if !*streams {
+			relay.WarnPackets("tsubasa-tun", "this server was started without -streams", "add -streams (streams = true in a config file), and use yamabiko at the other end")
+		}
 		err := runTunServer(ctx, dev, cfg, tunServerOptions{
 			listen: *listen, transport: *transport, idle: *idle, gateway: *gateway,
 			tunSubnet: tunSubnet, multi: *multi, tcpListen: *tcpListen,
@@ -315,6 +318,7 @@ func main() {
 	if *server == "" && relays == nil {
 		log.Fatal("tsubasa-tun: -server is required in client mode (or -via, through a chain of relays)")
 	}
+	relay.WarnPackets("tsubasa-tun", "tsubasa-tun has none as a client, whatever the server takes", "use yamabiko here, and -streams at the server")
 	cfg.Calibrate = *calibrate
 	cfg.Calib.DiscoverMTU = *pmtu
 	if *report > 0 {

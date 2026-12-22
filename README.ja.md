@@ -13,6 +13,9 @@
 
 部品ではなく、自分のコンピュータで使う VPN クライアントが欲しい場合は、**[yamabiko](https://github.com/AFK-in-RL/yamabiko/blob/main/README.ja.md)** を使ってください。tsubasa の上に作られていて、ネットワークアダプタ、スプリットルーティング、デスクトップパネルを備えています。
 
+> [!IMPORTANT]
+> **速度を出すには、TCP をストリームとして運ぶ必要があります。それには二つが同時に要ります。手元の [yamabiko](https://github.com/AFK-in-RL/yamabiko/blob/main/README.ja.md) と、サーバー側で `-streams` を付けて起動した `tsubasa-tun` です。** どちらかが欠けてもすべて動きますが、TCP はパケットのまま運ばれます。そのときログには `PACKET MODE, NOT STREAMS` という警告が赤字で出ます（310.29 までのリリースでは出ません）。100 Mbit/s の経路でパケットの 5 % が失われるとき、ダウンロードはその場合 16〜62 Mbit/s（送り側の TCP の種類によります）、ストリームなら 87 Mbit/s です。どちらになっているかの確かめ方は [When it is slow](docs/setups.md#when-it-is-slow)（英語）にあります。
+
 ## なぜ必要か
 
 長い国際経路では、パケットの 5〜20 % を失うことは珍しくありません。そしてその影響は数字以上です。TCP は損失をすべて輻輳のしるしと受け取って速度を落とすので、損失が数 % あるだけで、回線がどれだけ速くてもダウンロードは遅々として進みません。UDP のトンネルは速度を落としませんが、失ったものは失ったままで、もう一度送ってもらうには 1 往復かかります。通話やゲームにその時間はありません。
@@ -53,7 +56,28 @@ tsubasa は再送を待ちません。少し余分に送っておくことで受
 go build ./cmd/...
 ```
 
-**1 つのアプリケーションの UDP を運ぶ場合。** 遠い側のマシンで、サービスの手前に置きます（ここでは 51820 番ポートの WireGuard サーバー）。
+**自分のコンピュータで使う場合：yamabiko と、その出口。** サーバー側に必要なのはこれだけです（Linux、root 権限）。
+
+```sh
+TSUBASA_PASSWORD='a long random secret' \
+  tsubasa-tun -mode server -tun-addr 10.9.0.1/24 -gateway -fec -obfs -streams
+```
+
+手元の側は [yamabiko のページ](https://github.com/AFK-in-RL/yamabiko/blob/main/README.ja.md)にあります。yamabiko は、トンネルを通す通信と通さない通信を振り分け、TCP をストリームとして運びます。質の悪い経路での速度のほとんどはここから来ます。`-streams` を省かないでください。省いても yamabiko は動きますが、遅くなります。付いていれば、yamabiko は起動時のログに `the exit takes streams` と書きます。この行があるかを確かめてください。
+
+[`deploy/exit.toml.example`](deploy/exit.toml.example) は同じ内容を設定ファイル（`tsubasa-tun -config FILE`）にしたもので、各行に説明があり、対になるクライアント側の `yamabiko.toml` も載せてあります。常時動かすためのユニットは `deploy/systemd/` にあります。
+
+**マシン全体の VPN にする場合（yamabiko なし）。** サーバーをどう起動しても、TCP はパケットのまま運ばれます。
+
+```sh
+TSUBASA_PASSWORD='…' tsubasa-tun -mode server -tun-addr 10.9.0.1/24 -gateway -fec -streams
+TSUBASA_PASSWORD='…' tsubasa-tun -mode client -tun-addr 10.9.0.2/24 \
+    -server server.example:15300 -routes 0.0.0.0/0 -fec
+```
+
+設定したルート、NAT、フォワーディングは、終了時に元に戻ります。パスワードは `ps` に表示されないよう、`TSUBASA_PASSWORD` から読みます。`-streams` はこのクライアントには影響しませんが、あとで同じサーバーに yamabiko でつなぐときに必要になります（yamabiko はデスクトップのないマシンでも動きます）。
+
+**1 つのアプリケーションの UDP だけを運ぶ場合。** ここにもストリームはありません。WireGuard のピアやゲームのためのもので、ダウンロードを速くするものではありません。遠い側のマシンで、サービスの手前に置きます（ここでは 51820 番ポートの WireGuard サーバー）。
 
 ```sh
 TSUBASA_PASSWORD='a long random secret' \
@@ -69,44 +93,23 @@ TSUBASA_PASSWORD='a long random secret' \
 
 あとはアプリケーションの接続先を `127.0.0.1:15301` にします。WireGuard ならピアの `Endpoint` です。経路が落とすサイズやパケットサイズの上限は、クライアントが自分で見つけます。`-v` を付けるとその様子が見えます。
 
-この二つは UDP のポートを一つ、パケット単位で運び、経路が落とした分を補います。仮想アダプタも特権も要りませんが、ストリームはありません。この上で動くもの（WireGuard や別のトンネル）は、VPN の中の TCP と同じく、再送を自分で続けます。TCP をストリームとして運ぶのは、`-streams` を付けて起動した `tsubasa-tun` サーバーに yamabiko でつないだ場合だけです（後述）。[英語版 README](README.md) の表でこの二つにいちばん近いのは、TCP をパケットのまま運んだ列（`tsubasa-tun`、TCP BBR）で、5 分の 1 が失われる経路では 53.3 Mbit/s、ストリームでは 84.8 Mbit/s です。この二つの上に別のトンネルを重ねた構成は測っていません。
-
-**VPN としてすべてを運ぶ場合。** サーバーがインターネットへの出口になります（Linux、root 権限）。
-
-```sh
-TSUBASA_PASSWORD='…' tsubasa-tun -mode server -tun-addr 10.9.0.1/24 -gateway -fec -streams
-TSUBASA_PASSWORD='…' tsubasa-tun -mode client -tun-addr 10.9.0.2/24 \
-    -server server.example:15300 -routes 0.0.0.0/0 -fec
-```
-
-設定したルート、NAT、フォワーディングは、終了時に元に戻ります。パスワードは `ps` に表示されないよう、`TSUBASA_PASSWORD` から読みます。`-streams` は `tsubasa-tun` クライアントには影響しません。同じサーバーに yamabiko でつなぐときに必要になります（次項）。
-
-**[yamabiko](https://github.com/AFK-in-RL/yamabiko/blob/main/README.ja.md) の出口にする場合。** yamabiko は自分のコンピュータで使うクライアントで、トンネルを通す通信と通さない通信を振り分けます。出口側に必要なのはこれだけです（Linux、root 権限）。
-
-```sh
-TSUBASA_PASSWORD='a long random secret' \
-  tsubasa-tun -mode server -tun-addr 10.9.0.1/24 -gateway -fec -obfs -streams
-```
-
-`-streams` があると yamabiko の TCP はストリームとして運ばれ、yamabiko は起動時のログにそう書きます（`the exit takes streams`）。`-streams` なしで起動したサーバーでも yamabiko は動きますが、TCP はパケットのまま運ばれ、損失のある経路では遅くなります。それを知らせる表示はほかにありません。
-
-[`deploy/exit.toml.example`](deploy/exit.toml.example) は同じ内容を設定ファイル（`tsubasa-tun -config FILE`）にしたもので、各行に説明があり、対になるクライアント側の `yamabiko.toml` も載せてあります。常時動かすためのユニットは `deploy/systemd/` にあります。
+この二つは UDP のポートを一つ、パケット単位で運び、経路が落とした分を補います。仮想アダプタも特権も要りません。この上で動くもの（WireGuard や、別のトンネルやプロキシ）は、VPN の中の TCP と同じく、再送を自分で続けます。この二つの上に別のトンネルを重ねた構成は測っていません。
 
 ## プログラム
 
-| プログラム | 動かす場所 | 役割 |
-|---|---|---|
-| `tsubasa-client` | 手元のマシン | アプリケーションの UDP を受け取り、サーバーへ運ぶ |
-| `tsubasa-server` | 遠い側のマシン | セッションを終端し、その UDP をサービスへ転送する |
-| `tsubasa-tun` | 両端 | VPN。TUN アダプタを通してすべての IP 通信を運ぶ |
-| `tsubasa-middle` | 途中のホスト | セッションを次のホップへ中継する |
-| [`yamabiko`](https://github.com/AFK-in-RL/yamabiko/blob/main/README.ja.md) | 自分のコンピュータ | 多くの人が使うクライアント。VPN または SOCKS プロキシ、スプリットルーティング、パネル |
+| プログラム | 動かす場所 | 役割 | TCP をストリームで運ぶか |
+|---|---|---|---|
+| [`yamabiko`](https://github.com/AFK-in-RL/yamabiko/blob/main/README.ja.md) | 自分のコンピュータ | 多くの人が使うクライアント。VPN または SOCKS プロキシ、スプリットルーティング、パネル | **運ぶ**（`-streams` 付きの `tsubasa-tun` につないだとき） |
+| `tsubasa-tun` | 両端 | VPN。TUN アダプタを通してすべての IP 通信を運ぶ | サーバーなら `-streams` で対応。クライアントとしては運ばない |
+| `tsubasa-client` | 手元のマシン | アプリケーションの UDP を受け取り、サーバーへ運ぶ | 運ばない |
+| `tsubasa-server` | 遠い側のマシン | セッションを終端し、その UDP をサービスへ転送する | 運ばない |
+| `tsubasa-middle` | 途中のホスト | セッションを次のホップへ中継する | `via=` で指定されたとき、そのまま通す |
 
 `deploy/` には systemd のユニット、設定例、リリース用アーカイブを作るスクリプトがあります。
 
 ## ドキュメント
 
-- **[Setups](docs/setups.md)**（英語）：どのプログラムをどこで動かすか、サーバー側のマシンに必要なもの、つながらないときに見るところ。
+- **[Setups](docs/setups.md)**（英語）：どのプログラムをどこで動かすか、サーバー側のマシンに必要なもの、遅いときやつながらないときに見るところ。
 - **[How it works](docs/how-it-works.md)**（英語）：各機能の仕組み、オプション、測定結果。
 - **[PROTOCOL.md](PROTOCOL.md)**（英語）：ワイヤフォーマット。別の実装を書く人向けです。
 - **[THREAT-MODEL.md](THREAT-MODEL.md)**（英語）：何を防ぎ、何を防がないか。
