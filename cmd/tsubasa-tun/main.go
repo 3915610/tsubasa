@@ -461,9 +461,11 @@ func runTunServer(ctx context.Context, dev *tun.Device, cfg relay.Config, opts t
 		return fmt.Errorf("listen (%s): %w", opts.transport, err)
 	}
 	defer conn.Close()
-	srv := relay.NewTunServer(conn, dev, cfg)
+	var srv *relay.Server
 	if opts.multi {
 		srv = relay.NewMultiTunServer(conn, dev, cfg)
+	} else {
+		srv = relay.NewTunServer(conn, dev, cfg)
 	}
 	log.Printf("tsubasa-tun server [%s]: %s <- wire | %s -> kernel | gateway=%v multi=%v", opts.transport, conn.LocalAddr(), dev.Name(), opts.gateway, opts.multi)
 	return srv.Run(ctx)
