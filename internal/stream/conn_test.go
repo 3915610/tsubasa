@@ -1641,6 +1641,80 @@ func TestThePathIsToldHowLongThePacingHeldTheSenderBack(t *testing.T) {
 	}
 }
 
+// When a stream is blocked at its flow-control window, sendAll still offers its
+// backlog to the path estimator, which can start Careful Resume while zero
+// packets go out. Once MAX_DATA unblocks the stream after minRTT, Careful
+// Resume must retreat cleanly rather than staying stuck in "jumped".
+func TestCarefulResumeUnblocksAfterWindowStall(t *testing.T) {
+	w := newWay()
+	var dataSent int
+	var sendNow time.Time
+	cfg := Config{
+		Client: true,
+		Send: func(p []byte, filler bool) error {
+			ctr := w.sent(len(p), sendNow, filler)
+			w.arrived(ctr, len(p), sendNow.Add(50*time.Millisecond))
+			if !filler {
+				dataSent++
+			}
+			return nil
+		},
+		MaxPacket: func() int { return 1200 },
+		Resume:    &cc.Resume{Bandwidth: 4e6, MinRTT: 100 * time.Millisecond, Loss: 0.1},
+	}
+	w.config(&cfg, newWay())
+	c := newConn(cfg)
+
+	t0 := time.Now().Add(-500 * time.Millisecond)
+
+	// Establish minRTT = 100 ms via a filler packet.
+	ctr := w.sent(64, t0, true)
+	w.arrived(ctr, 64, t0.Add(50*time.Millisecond))
+	w.owe(false)
+	w.est.OnAck(*w.report(t0.Add(50 * time.Millisecond)), t0.Add(100*time.Millisecond))
+
+	// Put a stream at its 8 MiB peer window with 64 KiB queued.
+	s, _ := c.Open("x:1")
+	s.mu.Lock()
+	s.openSent = true
+	s.sendNext = defaultStreamWindow
+	s.peerMax = defaultStreamWindow
+	s.heardAt = defaultStreamWindow
+	s.sendQ.push(make([]byte, 64<<10))
+	s.mu.Unlock()
+	c.connSent = defaultStreamWindow
+
+	sendNow = t0.Add(100 * time.Millisecond)
+	c.look()
+	c.sendAll(sendNow)
+	if dataSent != 0 {
+		t.Fatalf("sent %d data packets while blocked at stream window, want 0", dataSent)
+	}
+	if got := w.est.View().Resume; got != "jumped" {
+		t.Fatalf("after blocked Offer: Resume = %q, want jumped", got)
+	}
+
+	// More than minRTT later, MAX_DATA opens the stream window and data flows.
+	unblockAt := time.Now()
+	c.onFrames([]frame{{typ: fMaxData, id: s.id, max: 2 * defaultStreamWindow}}, unblockAt)
+	sendNow = unblockAt
+	c.look()
+	c.sendAll(unblockAt)
+	if dataSent == 0 {
+		t.Fatal("no data packets sent after MAX_DATA opened stream window")
+	}
+	w.owe(false)
+	w.est.OnAck(*w.report(unblockAt.Add(50 * time.Millisecond)), unblockAt.Add(100*time.Millisecond))
+
+	v := w.est.View()
+	if v.Resume != "not used: nothing sent" {
+		t.Fatalf("after unblocking and acking: Resume = %q, want %q", v.Resume, "not used: nothing sent")
+	}
+	if v.LossKnown || v.LossFactor != 1 {
+		t.Fatalf("after empty validation retreat: LossKnown=%v LossFactor=%v, want false and 1", v.LossKnown, v.LossFactor)
+	}
+}
+
 // namesWhole says whether a packet's report names a stripe whole.
 func namesWhole(p []byte) bool {
 	_, _, fs, err := parsePacket(p)
