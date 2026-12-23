@@ -31,7 +31,6 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -172,9 +171,6 @@ func main() {
 	if err := upCfg.Validate(); err != nil {
 		log.Fatalf("tsubasa-middle: upstream config: %v", err)
 	}
-
-	// Return unused memory once, after deriving the keys for both hops.
-	debug.FreeOSMemory()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

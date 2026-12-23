@@ -25,8 +25,8 @@ last column is where the speed on a bad path comes from
 ## Why yamabiko
 
 It is the only client that carries TCP as streams, which is where most of the
-speed on a bad path comes from: with a fifth of the packets lost, 84.8 Mbit/s
-of 100 where TCP carried as packets gave 17 to 53 (the README's table). It
+speed on a bad path comes from: with a fifth of the packets lost, 84.7 Mbit/s
+of 100 where TCP carried as packets gave 14 to 56 (the README's table). It
 also decides by itself what goes through the tunnel and what stays
 ([the rules](https://github.com/AFK-in-RL/yamabiko/blob/main/docs/routing.md)),
 uses several servers at once, and has a panel.
@@ -48,6 +48,10 @@ TSUBASA_PASSWORD='a long random secret' \
 TCP connections; an exit wants both. For more than one client add `-multi`,
 and give each client a `tun-addr` of its own, or list them with a password
 each in a `-peers` file.
+
+What a client pastes into yamabiko's panel, the same command prints with
+`-link server.example` added, the address the server is reached at: one
+`tsubasa://` link, or with `-peers` one for each client.
 
 **Look for `the exit takes streams` in yamabiko's log when it starts.** If it
 says `PACKET MODE, NOT STREAMS`, or, in releases up to 310.29, nothing about
@@ -143,9 +147,9 @@ packets lost each way:
 
 | | 1 % | 5 % | 10 % | 20 % |
 |---|---|---|---|---|
-| packets, the far side sending with CUBIC (what most systems use) | 64 | 16 | 8 | 17 |
-| packets, the far side sending with BBR | 67 | 62 | 57 | 53 |
-| **streams** | 88 | 87 | 87 | 85 |
+| packets, the far side sending with CUBIC (what most systems use) | 48 | 10 | 8 | 14 |
+| packets, the far side sending with BBR | 71 | 64 | 61 | 56 |
+| **streams** | 88 | 88 | 87 | 85 |
 
 To find out which you have:
 
@@ -179,7 +183,7 @@ With the line there and still slow:
 |---|---|
 | `no config found` | there is no `yamabiko.toml` in the directory yamabiko was started from: name the file with `-config`. On a Mac a double click starts it from your home directory |
 | `array missing closing ]` | the bracket is missing; or, in releases up to 301.01, the array runs over several lines: write it on one |
-| `dial tcp …: connection refused` | with `transport = "auto"`, UDP had no answer for eight seconds and TCP was tried, which the server does not take without `-tcp-listen`. Look for why UDP had none: the port in the firewall, the password, `-obfs` at one end and not at the other, or a server with several addresses (above) |
+| `dial tcp …: connection refused` | the server takes UDP. Set `transport = "udp"`, and take `transport=tcp` out of a node's link. If the server does not answer then, look at the port in the firewall, the password, `-obfs` at one end and not at the other, or a server with several addresses (above) |
 | `open TUN (needs root …)` | no root, or no `/dev/net/tun` |
 | `this host has no IPv4 default route` | the server runs, and sends nothing on by IPv4 |
 | `-client-to-client lets them through` | one client sent to another, and the server keeps them apart |

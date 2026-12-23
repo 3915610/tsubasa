@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"runtime/debug"
 	"strings"
 	"time"
 
@@ -51,9 +50,6 @@ func (c control) reload() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Reading the file derives every peer's key again. Force one GC for
-	// the whole batch, after Reload has released its locks.
-	defer debug.FreeOSMemory()
 	res, err := c.users.Reload(peers)
 	if err != nil {
 		return nil, err
