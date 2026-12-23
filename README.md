@@ -244,6 +244,32 @@ adapter and no privilege. What runs over it -- WireGuard, another tunnel or
 proxy -- goes on doing its own retransmitting on top, as TCP inside a VPN
 does. Another tunnel stacked on the pair was not measured.
 
+## Which server to take
+
+tsubasa runs on any processor, and well on an old one too. Where you can
+choose, take a server whose processor has AVX-512, GFNI and VAES: Intel from
+Ice Lake (Xeon Scalable of the third generation, 2021), AMD from Zen 4 (EPYC
+9004, Ryzen 7000, 2022). Encryption and error correction go by them. The
+processor time a server needs to send 1 GB as one stream, in seconds:
+
+| | nothing lost | 5 % lost | 20 % lost |
+|---|---|---|---|
+| Xeon 8457C (2023) | 2.3 | 5.7 | 10.9 |
+| Xeon Gold 6330 (2021) | 2.4 | 5.5 | 10.4 |
+| Ryzen 9 9950X (2024) | 3.5 | 9.1 | 16.1 |
+| EPYC, third generation (2021): VAES, no AVX-512 | 3.3 | 8.7 | 17.4 |
+| Xeon E5-2690 v4 (2016): AVX2 | 6.2 | 13.9 | 34.1 |
+| Xeon Platinum (2017): AVX-512 without GFNI and VAES | 13.2 | 21.9 | 35.2 |
+
+These are rented virtual machines, so part of a difference is the host's. On
+one and the same processor, the first three of the table, a download went 25
+to 43 % faster with these instructions than with them set aside, most where
+20 % was lost.
+
+`tsubasa-tun -version` ends in `fec gfni512` where all of them are in use. A
+virtual machine has only what its host passes on: `lscpu` lists `avx512bw`,
+`gfni` and `vaes` where it does.
+
 ## The programs
 
 | program | where it runs | what it does | TCP as streams |

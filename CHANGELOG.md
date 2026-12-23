@@ -34,17 +34,27 @@ One connection, 20 ms, both ends on one machine, in Mbit/s, 310.30 and 310.34:
 
 ### Changed
 
+- **Encryption goes by the wide AES instructions** where the processor has them
+  (Intel from Ice Lake, AMD from Zen 3), 512 bits at a time with AVX-512: a
+  packet takes a third to a half of the time. On a Ryzen 9 9950X3D one of 1300
+  bytes is sealed in 70 ns, from 211, and on a Xeon 8457C in 139, from 365.
+  The AES-256-GCM is this project's own; `THREAT-MODEL.md` says what that
+  means, and `-tags purego` builds without it.
+- **Error correction makes up to four repairs at once** with AVX-512, GFNI or
+  AVX2. With AVX-512 on the same Ryzen the packet layer's 3 repairs of 16
+  packets take 0.66 µs, from 1.18, and 12 of 32 take 2.5, from 7.5; the
+  streams', which had this, take a seventh to a ninth less.
 - **Without AVX2 error correction is seven to nine times as fast** (Celeron and
   Pentium in small routers and NAS boxes). Both ends on one core of a Xeon of
   2016, AVX2 set aside, a download losing 8 % went from 34 to 75 Mbit/s.
-- **Encryption goes by the wide AES instructions** where the processor has them
-  (Intel from Ice Lake, AMD from Zen 3): a packet takes a third to a half of
-  the time. The AES-256-GCM is this project's own; `THREAT-MODEL.md` says what
-  that means, and `-tags purego` builds without it.
-- **Error correction makes up to four repairs at once** with AVX2, GFNI or
-  AVX-512.
+- **Where you can choose, take a server with AVX-512, GFNI and VAES all the
+  same**: the README has what six processors need for a gigabyte. One and the
+  same processor is 25 to 43 % faster at a download with them.
 - **A packet's memory is used again**, copied less, and fetched before it is
-  needed.
+  needed; on Linux a client reads the packets that came together in one system
+  call, not one each.
+- **A server that waits for its clients holds 14 MB of memory**, not 79.
+- **Fake-TCP's checksums take a fifth of the time.**
 - **The scorecard's score is of the line, by the rulers paths are chosen with**:
   from 100 a point goes for every 1 % lost and every 15 ms of round trip.
 - **`-autotune` goes by what is lost on the way out**, the only way its prefix
