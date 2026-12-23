@@ -470,3 +470,128 @@ func TestLossFromAMarkIsOfWhatWasSentAfterIt(t *testing.T) {
 		t.Errorf("%.0f packets counted since a mark, after Reset", n)
 	}
 }
+
+// A skipped ProbeBW cycle or a probe interrupted by ProbeRTT must not carry a
+// stale qProbe peak into the next real probe cycle, while a real probe that
+// does build a queue above keep still sets queues=true and raises cruise gain.
+func TestProbeQueueIgnoresSkippedAndInterruptedCycles(t *testing.T) {
+	newProbeRate := func(now time.Time) *Rate {
+		b := NewRate(1200)
+		b.minRTT, b.minAt = 100*msec, now
+		b.bw.update(0, 4e6)
+		b.filled, b.pathSampled = true, true
+		b.Gap(2500 * time.Microsecond) // keep = 5ms
+		b.mode, b.cwndGain = bbrProbeBW, 2
+		return b
+	}
+
+	step := func(b *Rate, now time.Time, queue time.Duration) time.Time {
+		now = now.Add(101 * msec)
+		inflight := b.bdpGain(1.25)
+		b.onAck(now, 0, rateSample{rtt: 100 * msec, out: 100*msec + queue, queue: queue}, inflight)
+		return now
+	}
+
+	advanceToProbe := func(t *testing.T, b *Rate, now time.Time) time.Time {
+		t.Helper()
+		for i := 0; i < len(probeBWGains) && b.cycleIdx != 0; i++ {
+			now = step(b, now, 0)
+		}
+		if b.cycleIdx != 0 {
+			t.Fatalf("did not reach cycleIdx 0 within %d steps (at %d)", len(probeBWGains), b.cycleIdx)
+		}
+		return now
+	}
+
+	t.Run("skipped cycle queue does not pollute next real probe", func(t *testing.T) {
+		now := time.Unix(1000, 0)
+		b := newProbeRate(now)
+		b.fruitless = 1
+		b.cycleIdx = 0
+		b.beginCycle(true) // cycle 1: skipped because fruitless=1
+		b.pacingGain = 1
+		b.cycleAt = now
+		if !b.skip {
+			t.Fatal("expected cycle 1 to be skipped")
+		}
+
+		// idx 0 -> 1 with 0 queue, then inject 20ms queue while at idx 1 of the skipped cycle.
+		now = step(b, now, 0)
+		if b.cycleIdx != 1 || !b.skip {
+			t.Fatalf("at skipped drain: cycleIdx=%d skip=%v", b.cycleIdx, b.skip)
+		}
+		now = step(b, now, 20*msec) // sample taken at idx 1, advances to idx 2
+		now = advanceToProbe(t, b, now)
+		if b.skip {
+			t.Fatal("expected cycle 2 to be a real probe")
+		}
+		// Real probe (idx 0) and drain (idx 1) both see zero queue.
+		now = step(b, now, 0) // 0 -> 1
+		now = step(b, now, 0) // 1 -> 2
+		if b.cycleIdx != 2 || b.pacingGain != 1 {
+			t.Fatalf("after real probe: cycleIdx=%d pacingGain=%v", b.cycleIdx, b.pacingGain)
+		}
+		if b.queues {
+			t.Fatal("queues = true after a real probe with 0 queue (polluted by skipped cycle)")
+		}
+		if g := b.gain(); g != 1 {
+			t.Fatalf("cruise gain = %v, want 1", g)
+		}
+	})
+
+	t.Run("ProbeRTT interrupting a probe clears stale qProbe", func(t *testing.T) {
+		now := time.Unix(1000, 0)
+		b := newProbeRate(now)
+		b.cycleIdx = 0
+		b.beginCycle(true) // real probe
+		b.pacingGain = probeBWGains[0]
+		b.cycleAt = now
+
+		// Record a 20ms queue sample during idx 0, then trigger ProbeRTT before idx 2.
+		now = now.Add(minRTTWindow + msec)
+		b.onAck(now, 0, rateSample{rtt: 120 * msec, out: 120 * msec, queue: 20 * msec}, b.bdp())
+		if b.mode != bbrProbeRTT {
+			t.Fatalf("mode = %v, want probe-rtt", b.mode)
+		}
+		// Enter and exit ProbeRTT back into ProbeBW.
+		now = now.Add(msec)
+		b.onAck(now, 1000, rateSample{rtt: 100 * msec, out: 100 * msec}, b.cwnd())
+		now = now.Add(probeRTTTime + msec)
+		b.onAck(now, 2000, rateSample{priorDelivered: 1000, rtt: 100 * msec, out: 100 * msec}, b.cwnd())
+		if b.mode != bbrProbeBW {
+			t.Fatalf("after ProbeRTT: mode = %v, want probe-bw", b.mode)
+		}
+
+		// Advance through the remainder of the partial cycle, then a full real probe with 0 queue.
+		now = advanceToProbe(t, b, now)
+		if b.skip {
+			t.Fatal("expected full cycle after ProbeRTT to probe")
+		}
+		now = step(b, now, 0) // 0 -> 1
+		now = step(b, now, 0) // 1 -> 2
+		if b.queues {
+			t.Fatal("queues = true after a real probe with 0 queue (polluted by ProbeRTT-interrupted probe)")
+		}
+		if g := b.gain(); g != 1 {
+			t.Fatalf("cruise gain = %v, want 1", g)
+		}
+	})
+
+	t.Run("real probe queue sets queues and raises cruise gain", func(t *testing.T) {
+		now := time.Unix(1000, 0)
+		b := newProbeRate(now)
+		b.cycleIdx = 0
+		b.beginCycle(true)
+		b.pacingGain = probeBWGains[0]
+		b.cycleAt = now
+
+		now = step(b, now, 20*msec) // idx 0 sees 20ms (> 5ms keep), advances to idx 1
+		now = step(b, now, 0)       // idx 1 -> 2
+		if !b.queues {
+			t.Fatal("queues = false after a real probe with 20ms queue (> 5ms keep)")
+		}
+		if g := b.gain(); math.Abs(g-1.05) > 1e-9 {
+			t.Fatalf("cruise gain = %v, want 1.05", g)
+		}
+	})
+}
