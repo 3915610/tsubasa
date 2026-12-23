@@ -1062,6 +1062,10 @@ func (c *Conn) onStreamData(s *Stream, off uint64, data []byte, fin bool) {
 		s.mu.Lock()
 		return
 	}
+	if end > s.recvHigh {
+		c.connRecvd += end - s.recvHigh
+		s.recvHigh = end
+	}
 	if s.readClosed && end > s.recvNext && len(data) > 0 {
 		// Closed here, and the peer still sends: as TCP answers data for a
 		// closed socket with a reset, so that the far end stops (a download
@@ -1073,10 +1077,6 @@ func (c *Conn) onStreamData(s *Stream, off uint64, data []byte, fin bool) {
 	}
 	if fin {
 		s.finRecv, s.recvFinOff = true, end
-	}
-	if end > s.recvHigh {
-		c.connRecvd += end - s.recvHigh
-		s.recvHigh = end
 	}
 	if end > s.recvNext && len(data) > 0 {
 		if off > s.recvNext {
