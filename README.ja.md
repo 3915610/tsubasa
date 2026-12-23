@@ -154,6 +154,11 @@ tsubasa はどのプロセッサでも動き、古いものでも十分に使え
 - グループ（質問や雑談）: <https://t.me/tsubasahub>
 - お知らせチャンネル（リリースと通知）: <https://t.me/tsubasafly>
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/AFK-in-RL/tsubasa/stats/stars-dark.svg">
+  <img src="https://raw.githubusercontent.com/AFK-in-RL/tsubasa/stats/stars.svg" alt="tsubasa: スターとフォークの推移" width="100%">
+</picture>
+
 ## ライセンス
 
 [PolyForm Noncommercial License 1.0.0](LICENSE)（`PolyForm-Noncommercial-1.0.0`）です。ソースコードは公開していますが、オープンソースライセンスではありません。概要は次のとおりです（効力を持つのはライセンス本文です）。個人の学習、研究や実験、趣味のプロジェクトなど、非商用の目的であれば、誰でも tsubasa を使い、改変し、配布できます。慈善団体、教育機関、公的研究機関、政府機関も同様です。企業内での利用や、これを使った有料サービスを含む商用利用には、作者からの別途のライセンスが必要です。このリポジトリの Issues でお問い合わせください。配布する複製には、ライセンスと [NOTICE](NOTICE) の `Required Notice:` 行を含めてください。
