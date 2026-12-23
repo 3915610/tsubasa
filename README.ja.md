@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.png">
-    <img src="docs/logo.png" alt="tsubasa" height="130">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/cover-dark.png">
+    <img src="docs/cover.png" alt="tsubasa: つばさ、つなぐ！ (Tsubasa, tsunagu!)" width="100%">
   </picture>
 </p>
 
