@@ -595,3 +595,110 @@ func TestProbeQueueIgnoresSkippedAndInterruptedCycles(t *testing.T) {
 		}
 	})
 }
+
+// Careful Resume that jumps but sends no unvalidated data during its round trip
+// (either nothing is sent, or only filler packets) must undo the jump when
+// validation begins instead of staying in crValidating with hold=true forever.
+// A real burst already delivered before the round trip ends is still judged
+// immediately.
+func TestCarefulResumeEmptyValidationRetreatsCleanly(t *testing.T) {
+	setup := func(t *testing.T, loss float64) (*path, uint64) {
+		t.Helper()
+		p := newPath()
+		p.e.Resume(Resume{Bandwidth: 4e6, MinRTT: 100 * msec, Loss: loss})
+		// Establish minRTT = 100 ms with a filler packet.
+		p.e.OnSend(1, 64, p.base, true)
+		p.sentAt[1], p.size[1] = 0, 64
+		p.ack(1, 50*msec, 0, 50*msec)
+		// Offer > initCwnd at t=100ms so Careful Resume jumps (until = 200ms).
+		p.e.Offer(1<<20, p.base.Add(100*msec))
+		v := p.e.View()
+		if v.Resume != "jumped" || !p.e.rate.hold {
+			t.Fatalf("after Offer: Resume=%q hold=%v, want jumped and true", v.Resume, p.e.rate.hold)
+		}
+		return p, 1
+	}
+
+	assertCleanRetreatAndStartupExits := func(t *testing.T, p *path, nextCtr uint64, startAt time.Duration) {
+		t.Helper()
+		v := p.e.View()
+		if v.Resume != "not used: nothing sent" {
+			t.Fatalf("Resume = %q, want %q", v.Resume, "not used: nothing sent")
+		}
+		if p.e.rate.cr.state != crDone || p.e.rate.hold {
+			t.Fatalf("state=%v hold=%v, want crDone and false", p.e.rate.cr.state, p.e.rate.hold)
+		}
+		if v.Bandwidth != 0 {
+			t.Fatalf("Bandwidth = %.0f after empty retreat, want 0", v.Bandwidth)
+		}
+		if v.LossKnown || v.LossFactor != 1 {
+			t.Fatalf("LossKnown=%v LossFactor=%v after empty retreat, want false and 1", v.LossKnown, v.LossFactor)
+		}
+		if p.e.rate.mode != bbrStartup || p.e.rate.pacingGain != bbrHighGain {
+			t.Fatalf("mode=%v pacingGain=%v, want startup and %v", p.e.rate.mode, p.e.rate.pacingGain, bbrHighGain)
+		}
+		// Normal steady flow afterwards must exit Startup (would stay stuck if hold remained true).
+		p.flow(nextCtr+1, 100, 1000, startAt, 10*msec, 50*msec, func(int) time.Duration { return 50 * msec })
+		if !p.e.View().Filled {
+			t.Fatal("Startup did not exit after empty Careful Resume validation")
+		}
+	}
+
+	t.Run("no send during validation", func(t *testing.T) {
+		p, ctr := setup(t, 0.2)
+		p.e.Offer(1<<20, p.base.Add(200*msec))
+		assertCleanRetreatAndStartupExits(t, p, ctr, 200*msec)
+	})
+
+	t.Run("filler only during validation", func(t *testing.T) {
+		p, ctr := setup(t, 0.2)
+		for _, at := range []time.Duration{110 * msec, 120 * msec} {
+			ctr++
+			p.e.OnSend(ctr, 64, p.base.Add(at), true)
+			p.sentAt[ctr], p.size[ctr] = at, 64
+		}
+		p.ack(2, 50*msec, 0, 50*msec)
+		p.ack(3, 50*msec, 0, 50*msec)
+		p.e.Offer(1<<20, p.base.Add(220*msec))
+		assertCleanRetreatAndStartupExits(t, p, ctr, 220*msec)
+	})
+
+	t.Run("small real burst delivered before timeout is judged immediately", func(t *testing.T) {
+		p, ctr := setup(t, 0.05)
+		// Send two non-filler packets at 105ms and 110ms, then ack at 185ms and 190ms (< until=200ms).
+		p.send(ctr+1, 1200, 105*msec)
+		p.send(ctr+2, 1200, 110*msec)
+		p.ack(ctr+1, 40*msec, 0, 40*msec)
+		p.ack(ctr+2, 40*msec, 0, 40*msec)
+		if p.e.rate.cr.state != crUnvalidated {
+			t.Fatalf("before timeout: state = %v, want crUnvalidated", p.e.rate.cr.state)
+		}
+		p.e.Offer(1<<20, p.base.Add(200*msec))
+		v := p.e.View()
+		if v.Resume != "validated" || p.e.rate.cr.state != crDone || p.e.rate.hold {
+			t.Fatalf("after timeout with delivered burst: Resume=%q state=%v hold=%v, want validated/crDone/false",
+				v.Resume, p.e.rate.cr.state, p.e.rate.hold)
+		}
+		if p.e.rate.ceiling != 4e6 {
+			t.Fatalf("ceiling = %.0f, want 4000000", p.e.rate.ceiling)
+		}
+	})
+
+	t.Run("non-empty retreat keeps baseline loss prior", func(t *testing.T) {
+		p, ctr := setup(t, 0.2)
+		// Send two packets during validation; lose the first, deliver only the second (50% loss -> retreat).
+		p.send(ctr+1, 1200, 105*msec)
+		p.send(ctr+2, 1200, 110*msec)
+		p.ack(ctr+2, 40*msec, 0, 40*msec)
+		p.e.Offer(1<<20, p.base.Add(200*msec))
+		v := p.e.View()
+		if v.Resume != "retreated" || p.e.rate.cr.state != crDone || p.e.rate.hold {
+			t.Fatalf("after lossy burst: Resume=%q state=%v hold=%v, want retreated/crDone/false",
+				v.Resume, p.e.rate.cr.state, p.e.rate.hold)
+		}
+		if !v.LossKnown || math.Abs(v.LossBelow-0.2) > 1e-9 || math.Abs(v.LossFactor-1.25) > 1e-9 {
+			t.Fatalf("after non-empty retreat: LossKnown=%v LossBelow=%v LossFactor=%v, want true/0.2/1.25",
+				v.LossKnown, v.LossBelow, v.LossFactor)
+		}
+	})
+}
