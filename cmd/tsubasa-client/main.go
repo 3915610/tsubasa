@@ -17,6 +17,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -141,6 +142,9 @@ func main() {
 	if err := cfg.Validate(); err != nil {
 		log.Fatalf("tsubasa-client: %v", err)
 	}
+	// An idle client may otherwise retain Argon2's workspace until the next GC.
+	debug.FreeOSMemory()
+
 	// The application's datagrams queue here whenever the client falls behind for a
 	// moment, so it gets the wire sockets' buffer, not the OS default.
 	conn, err := relay.ListenUDP(listenAddr.String(), false)

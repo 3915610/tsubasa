@@ -33,6 +33,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -243,6 +244,9 @@ func main() {
 			_, *tunMTU = relay.CarriedSizes(*mtu)
 		}
 	}
+
+	// Return unused memory once, after deriving all peer and relay keys.
+	debug.FreeOSMemory()
 
 	dev, err := tun.Open(*ifname)
 	if err != nil {

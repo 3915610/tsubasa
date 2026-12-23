@@ -18,6 +18,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -116,6 +117,9 @@ func main() {
 	if err := cfg.Validate(); err != nil {
 		log.Fatalf("tsubasa-server: %v", err)
 	}
+	// An idle server may otherwise retain Argon2's workspace until the next GC.
+	debug.FreeOSMemory()
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	// The listeners close before main reports a failure: log.Fatalf skips deferred
