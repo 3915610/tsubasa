@@ -1,4 +1,4 @@
-# Tsubasa（端口跳跃 Fork）
+# Tsubasa
 
 本仓库提供支持客户端端口跳跃的 Tsubasa 协议实现，以及 Linux 服务端一键部署脚本 `deploy/install.sh`。
 
