@@ -3057,6 +3057,11 @@ type dialed struct {
 	link    *link.Link
 	took    time.Duration // from the first handshake-init to the session's keys
 	err     error
+
+	// The old session remained silent after the new handshake. The server
+	// may have restarted, so its address alone does not justify inheriting
+	// the old session's negotiated FEC/rate state.
+	silentRecovery bool
 }
 
 // dialServer makes a handshake with server idx, on the port and transport it is
@@ -3109,9 +3114,11 @@ func (c *Client) install(d dialed) {
 		c.madeIn = make(map[int]time.Duration)
 	}
 	c.madeIn[d.idx] = d.took
+	oldPort, oldRetry := c.began, c.hopRetry
 	c.began = uint16(addr.Port)
 	c.hopRetry = 0
 	old, oldLink := c.tun, c.link
+	oldReading := oldLink != nil && c.reading == oldLink
 	sameServer := c.sessionOf == server.String()
 	c.sessionOf = server.String()
 	c.tun, c.link, c.lastHS = tun, l, now
@@ -3121,7 +3128,19 @@ func (c *Client) install(d dialed) {
 	}
 	haveCalib, calWin, calMaxW, calFakeTCP := c.haveCalib, c.calWin, c.calMaxW, c.calFakeTCP
 	c.mu.Unlock()
-	if old != nil && oldLink != nil && sameServer {
+
+	var oldID uint64
+	if oldLink != nil {
+		oldID = uint64(oldLink.ID())
+	}
+	inherit := old != nil && oldLink != nil && sameServer && !d.silentRecovery
+	c.cfg.logf(
+		"session install: old=%d new=%d server=%d sameServer=%t silentRecovery=%t oldReading=%t oldPort=%d newPort=%d oldHopRetry=%d fakeTCP=%t inherit=%t calib=%t handshake=%s",
+		oldID, l.ID(), d.idx, sameServer, d.silentRecovery, oldReading,
+		oldPort, addr.Port, oldRetry, curFakeTCP, inherit, haveCalib, d.took,
+	)
+
+	if inherit {
 		l.InheritFEC(oldLink) // what the server asked of the old session holds for this one: see fecLoops
 		l.InheritRate(oldLink)
 	}
@@ -3139,28 +3158,47 @@ func (c *Client) install(d dialed) {
 	if len(c.cfg.Inner) > 0 {
 		l.SayAddrs(c.cfg.Inner) // goes with the keepalive below, or by itself
 	}
-	if old == nil {
-		for _, w := range l.Tell() {
-			_, _ = tun.Write(w)
+	// A recovered session must be usable even when the server no longer
+	// knows the session it replaces. Keep the replacement announcement
+	// below as well: silence does not prove that the old session was lost.
+	if d.silentRecovery {
+		if _, err := tun.Write(l.Keepalive()); err != nil {
+			c.cfg.logf("session recovery: new=%d standalone keepalive: %v", l.ID(), err)
 		}
 	}
+
+	// SayAddrs and other unacknowledged control state belong to this link.
+	// Send them on every installation, not only the first one. The regular
+	// Tell loop remains responsible for retransmission until acknowledged.
+	told := 0
+	for _, w := range l.Tell() {
+		told++
+		if _, err := tun.Write(w); err != nil {
+			c.cfg.logf("session install: new=%d tell: %v", l.ID(), err)
+		}
+	}
+	c.cfg.logf("session install: new=%d innerCount=%d tellFrames=%d", l.ID(), len(c.cfg.Inner), told)
 	if old != nil {
 		// A server goes on sending on the old session until it hears this
 		// one, and a client with nothing to send says so with a keepalive; to
 		// the same server the keepalive says, with proof, which session this
 		// one takes the place of (Server.inPlaceOf). drainOld says it again
 		// if that was lost.
-		_, _ = tun.Write(c.arrival(l, oldLink, sameServer))
+		if _, err := tun.Write(c.arrival(l, oldLink, sameServer)); err != nil {
+			c.cfg.logf("session install: new=%d arrival: %v", l.ID(), err)
+		}
 		// pumpWire may sit in a read of the old wire for up to its read
 		// deadline (a second) while the new wire's datagrams wait unread: end
 		// that read now, and let drainOld take the old wire over.
-		_ = old.SetReadDeadline(time.Now())
+		if err := old.SetReadDeadline(time.Now()); err != nil {
+			c.cfg.logf("session install: old=%d interrupt read: %v", oldID, err)
+		}
 		// Make-before-break: the new session is already serving, so instead of
 		// slamming the old wire shut (and losing whatever replies were still in
 		// flight on it), keep draining it to the app for a short grace period,
 		// then close. For a same-exit re-handshake the egress IP is unchanged, so
 		// this makes the switch genuinely lossless.
-		go c.drainOld(old, oldLink)
+		go c.drainOld(old, oldLink, tun, l, sameServer)
 	}
 	if haveCalib { // restore shaping immediately on the fresh session
 		calW := calibratedMaxWire(calMaxW, calFakeTCP, curFakeTCP)
@@ -3176,6 +3214,10 @@ func (c *Client) install(d dialed) {
 		c.mu.Unlock()
 	}
 	c.streamsAfterHandshake()
+	c.mu.Lock()
+	current := c.link == l
+	c.mu.Unlock()
+	c.cfg.logf("session install: new=%d streamsAfterHandshake returned current=%t", l.ID(), current)
 }
 
 // arrival is the keepalive a client sends on l when it has moved there from
@@ -3189,9 +3231,11 @@ func (c *Client) arrival(l, old *link.Link, sameServer bool) []byte {
 
 // drainOld keeps a just-replaced wire/link alive for a short grace period after a
 // (re)handshake, delivering any in-flight replies still arriving on the old
-// session (including FEC-reconstructed ones) before closing it. The old link is
-// no longer referenced by the client, so only this goroutine touches it.
-func (c *Client) drainOld(w wireConn, l *link.Link) {
+// session (including FEC-reconstructed ones) before closing it. Once pumpWire's
+// outstanding read has finished, this goroutine owns the old link's receiver.
+// Replacement announcements belong only to this installation, not whichever
+// session happens to be current when an old datagram arrives.
+func (c *Client) drainOld(w wireConn, l *link.Link, replacementWire wireConn, replacement *link.Link, sameServer bool) {
 	const grace = 2 * time.Second
 	// pumpWire may be inside a read of this old wire that began before
 	// handshake swapped c.tun/c.link: Link.Decode has one receiver, so that
@@ -3202,6 +3246,7 @@ func (c *Client) drainOld(w wireConn, l *link.Link) {
 	// pumpWire's reads did, for whatever next arrives on the new wire: what
 	// the server still sends on the old one meanwhile would wait unread and
 	// then reach the application behind what was sent after it.
+	waitStarted := time.Now()
 	for {
 		c.mu.Lock()
 		busy := c.reading == l
@@ -3211,6 +3256,7 @@ func (c *Client) drainOld(w wireConn, l *link.Link) {
 		}
 		time.Sleep(200 * time.Microsecond)
 	}
+	c.cfg.logf("session drain: old=%d replacement=%d readReleasedAfter=%s sameServer=%t", l.ID(), replacement.ID(), time.Since(waitStarted), sameServer)
 	// The last generation sent on the old session is closed here: the flush
 	// that would have closed it goes to the current session only. Its repairs
 	// go out now, and the peer's requests for more are answered below.
@@ -3228,10 +3274,12 @@ func (c *Client) drainOld(w wireConn, l *link.Link) {
 	arrived := func() {
 		said = time.Now()
 		c.mu.Lock()
-		tun, cur := c.tun, c.link
+		current := c.link == replacement
 		c.mu.Unlock()
-		if tun != nil && cur != nil && cur != l {
-			_, _ = tun.Write(c.arrival(cur, l, true))
+		if current && replacementWire != nil && replacement != nil && replacement != l {
+			if _, err := replacementWire.Write(c.arrival(replacement, l, sameServer)); err != nil {
+				c.cfg.logf("session drain: old=%d replacement=%d arrival: %v", l.ID(), replacement.ID(), err)
+			}
 		}
 	}
 	for time.Now().Before(deadline) {
@@ -3336,6 +3384,7 @@ func (c *Client) failoverLoop(ctx context.Context) {
 				next = (idx + 1) % len(c.servers)
 			}
 			c.cfg.logf("path %v silent: %d questions unanswered on every path, reconnecting", c.servers[idx], asked)
+			c.cfg.logf("session silent: session=%d server=%d active=%t lastTXZero=%t next=%d", l.ID(), idx, active, tx.IsZero(), next)
 			c.answerSilence(l, next)
 		}
 	}
@@ -3408,13 +3457,17 @@ func (c *Client) answerSilence(l *link.Link, next int) {
 		}
 	}
 	if take == nil {
+		c.cfg.logf("session recovery: old=%d server=%d no successful handshake", l.ID(), idx)
 		return // nothing answered: the session stays, and is asked again
 	}
+	c.cfg.logf("session recovery: old=%d candidate=%d server=%d port=%d fakeTCP=%t handshake=%s checkingOld=true", l.ID(), take.link.ID(), take.idx, take.addr.Port, take.fakeTCP, take.took)
 	if c.answeredAgain(l, tun) {
 		take.tun.Close()
 		c.cfg.logf("path %v answered again: the session goes on", c.servers[idx])
 		return
 	}
+	take.silentRecovery = true
+	c.cfg.logf("session recovery: old=%d candidate=%d oldAnswered=false installing=true", l.ID(), take.link.ID())
 	if take.idx != idx {
 		c.cfg.logf("failing over to %v: it answered and %v did not", c.servers[take.idx], c.servers[idx])
 	}
