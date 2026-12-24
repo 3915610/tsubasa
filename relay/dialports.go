@@ -84,16 +84,18 @@ func (c *Client) nextHopLocked(server *net.UDPAddr, after, retry uint16) uint16 
 		if err != nil {
 			return 0
 		}
-	} else if p := c.dial[server.String()]; p != nil {
-		ports = p.ports
-	}
-	if len(ports) < 2 || len(ports) > 64 {
-		return 0
-	}
-	// Keep advertised order, but never schedule from malformed offers.
-	for i, port := range ports {
-		if port == 0 || slices.Contains(ports[:i], port) {
+		// The expansion is strictly increasing and contains no zero port.
+	} else {
+		p := c.dial[server.String()]
+		if p == nil || len(p.ports) < 2 || len(p.ports) > 64 {
 			return 0
+		}
+		ports = p.ports
+		// Keep advertised order, but never schedule from malformed offers.
+		for i, port := range ports {
+			if port == 0 || slices.Contains(ports[:i], port) {
+				return 0
+			}
 		}
 	}
 	if retry != 0 && retry != c.began && slices.Contains(ports, retry) {

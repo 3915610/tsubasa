@@ -40,7 +40,7 @@ func main() {
 	harq := flag.Bool("harq", true, "FEC HARQ: ask the peer for fresh repairs for generations still undecodable, and answer its requests (with -fec; takes effect only when both ends run it; -harq=false turns it off)")
 	report := flag.Duration("report", 0, "emit a path scorecard every interval (e.g. 1h; 0 disables)")
 	ccOn := flag.Bool("cc", false, "EXPERIMENTAL: pace datagrams at the path's measured rate (see docs/how-it-works.md; set on both ends)")
-	autotune := flag.Duration("autotune", 0, "try both prefixes of the obfuscation on the path, keep the one that loses less, and again this often (e.g. 30m; 0=off; needs -obfs)")
+	autotune := flag.Duration("autotune", 0, "try both prefixes of the obfuscation on the path, keep the one the scorecard has higher, and again this often (e.g. 30m; 0=off; needs -obfs)")
 	mtu := flag.Int("mtu", 1452, "max UDP payload to put on the wire (avoid IP fragmentation)")
 	policy := flag.String("policy", "auto", "reshaping policy: auto|padup|split")
 	obfsOn := flag.Bool("obfs", false, "wrap the wire in PSK-keyed obfuscation (hide the header fingerprint; set on both ends)")
@@ -55,7 +55,7 @@ func main() {
 	keepalive := flag.Duration("keepalive", 15*time.Second, "keepalive interval (0 to disable)")
 	hop := flag.Duration("hop", 0, "after about this long (give or take a third) a session that has carried something is left for a new one, from fresh source ports and with a handshake of its own; the new one serves before the old is let go, and streams go on across it. A session is then a flow of minutes to one port, not of days (0: never)")
 	portHop := flag.Duration("port-hop", 0, "fixed interval for trying a new UDP session on another server port (0 disables; minimum 5s)")
-	portRange := flag.String("port-range", "", "inclusive FIRST-LAST for -port-hop (2..64 ports; default: advertised ports)")
+	portRange := flag.String("port-range", "", "inclusive FIRST-LAST for -port-hop (1 <= FIRST < LAST <= 65535; default: advertised ports); server listeners or UDP redirection must cover the entire range")
 	metricsAddr := flag.String("metrics", "", "serve metrics at this address (e.g. 127.0.0.1:9300; JSON at /, Prometheus at /metrics)")
 	password := flag.String("password", "", "PSK password (prefer TSUBASA_PASSWORD env)")
 	verbose := flag.Bool("v", false, "verbose logging")
@@ -158,7 +158,6 @@ func main() {
 
 	log.Printf("tsubasa-client: %s -> %v | window %s (wire [%d,%d]) | calibrate=%v | fec=%v | mtu %d | policy %s",
 		conn.LocalAddr(), servers, *window, win.Lo, win.Hi, *calibrate, *fecOn, *mtu, pol)
-	relay.WarnPackets("tsubasa-client", "tsubasa-client and tsubasa-server have none", "use yamabiko here, and tsubasa-tun with -streams at the server")
 	client := relay.NewMultiClient(conn, servers, cfg, *keepalive)
 	if err := client.Start(ctx); err != nil {
 		log.Fatalf("tsubasa-client: %v", err)

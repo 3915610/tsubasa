@@ -351,9 +351,12 @@ old one then drains, and a failed attempt leaves the serving session in
 place and advances the next timed attempt. It works with a single path
 and does not change how flows are chosen for quality within a session.
 `-port-range 15300-15307` chooses the server ports explicitly (both ends
-included, 2 to 64 ports within 1-65535; the server must already listen on
-them, as with `-listen :15300-15307`); without it the client waits until
-it learns the server's ports. `-port-hop` defaults to `0` (off), a
+included, at least two ports within 1-65535). The server can bind up to
+64 ports with a listen range such as `-listen :15300-15307`. For a larger
+client range such as `30000-50000`, the server can listen on a single
+port such as `15300` and use UDP REDIRECT for the entire range.
+Without `-port-range` the client waits until it learns the server's ports
+(at most 64); these never replace an explicit range. `-port-hop` defaults to `0` (off), a
 nonzero interval must be at least `5s`, and a range alone does not enable
 hopping. Explicit fake-TCP is incompatible with port hopping; `auto`
 applies it only to UDP handshakes.

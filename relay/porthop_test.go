@@ -14,12 +14,15 @@ func TestPortHopRange(t *testing.T) {
 		lo, size int
 	}{
 		{"1-2", 1, 2},
+		{"1-65", 1, 65},
+		{"1-65535", 1, 65535},
 		{"0009-0011", 9, 3},
+		{"30000-50000", 30000, 20001},
 		{"65472-65535", 65472, 64},
 	} {
 		ports, err := parsePortRange(tc.s)
 		if err != nil || len(ports) != tc.size {
-			t.Fatalf("%q: ports=%v err=%v", tc.s, ports, err)
+			t.Fatalf("%q: len=%d, want %d; err=%v", tc.s, len(ports), tc.size, err)
 		}
 		for i, port := range ports {
 			if int(port) != tc.lo+i {
@@ -28,8 +31,8 @@ func TestPortHopRange(t *testing.T) {
 		}
 	}
 	for _, s := range []string{
-		"", "-", "1", "1-", "-2", "0-1", "2-1", "2-2", "1-65",
-		"65535-65536", "1-65535", "1-2-3", " 1-2", "1-2 ", "+1-2",
+		"", "-", "1", "1-", "-2", "0-1", "2-1", "2-2",
+		"65535-65536", "1-2-3", " 1-2", "1-2 ", "+1-2",
 		"0x10-20", "1-+2", "1_0-20", "１-２",
 	} {
 		if _, err := parsePortRange(s); err == nil {
@@ -69,6 +72,34 @@ func TestPortHopCursor(t *testing.T) {
 	check(c.began, 0, 0)
 	c.learnPorts(server, []uint16{0, 101})
 	check(c.began, 0, 0)
+
+	oversized := make([]uint16, 65)
+	for i := range oversized {
+		oversized[i] = uint16(i + 1)
+	}
+	c.learnPorts(server, oversized)
+	check(c.began, 0, 0)
+}
+
+func TestPortHopLargeRangeCursor(t *testing.T) {
+	server := &net.UDPAddr{Port: 15300}
+	c := &Client{cfg: Config{PortHop: 30 * time.Second, PortRange: "30000-50000"}}
+	c.learnPorts(server, []uint16{80, 81})
+	for _, tc := range []struct {
+		began, after, retry, want uint16
+	}{
+		{15300, 15300, 0, 30000},
+		{30000, 30000, 0, 30001},
+		{49999, 50000, 0, 30000},
+		{30000, 50000, 0, 30001},
+		{30000, 50000, 49998, 49998},
+		{30000, 50000, 30000, 30001},
+	} {
+		c.began = tc.began
+		if got := c.nextHopLocked(server, tc.after, tc.retry); got != tc.want {
+			t.Errorf("began=%d after=%d retry=%d: got %d, want %d", tc.began, tc.after, tc.retry, got, tc.want)
+		}
+	}
 }
 
 func TestPortHopFailureSequence(t *testing.T) {

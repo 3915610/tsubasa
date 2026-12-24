@@ -15,8 +15,8 @@ import (
 	"github.com/AFK-in-RL/tsubasa/sizing"
 )
 
-// parsePortRange expands an inclusive decimal range. Work in int until both
-// the endpoints and the length have been checked (the last port can be 65535).
+// parsePortRange expands an inclusive decimal range. Compute the length in
+// int after checking the endpoints; the last port can be 65535.
 func parsePortRange(s string) ([]uint16, error) {
 	first, last, ok := strings.Cut(s, "-")
 	endpoint := func(s string) int {
@@ -35,8 +35,8 @@ func parsePortRange(s string) ([]uint16, error) {
 		return int(n)
 	}
 	lo, hi := endpoint(first), endpoint(last)
-	if !ok || lo == 0 || hi <= lo || hi-lo+1 > 64 {
-		return nil, fmt.Errorf("relay config: invalid port range %q (want FIRST-LAST, 2..64 ports within 1..65535)", s)
+	if !ok || lo == 0 || hi <= lo {
+		return nil, fmt.Errorf("relay config: invalid port range %q (want FIRST-LAST with 1 <= FIRST < LAST <= 65535)", s)
 	}
 	ports := make([]uint16, hi-lo+1)
 	for i := range ports {
