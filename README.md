@@ -16,13 +16,27 @@
 
 ## 一键部署（服务端）
 
-在 Linux 服务端执行。默认只监听**一个固定 UDP 端口**，不开启端口跳跃，也不添加 `REDIRECT`。首次部署从 `20000–60000` 随机选择一个未被占用的 UDP 端口；不指定端口或端口段时，重复运行或升级会复用已有入口，不会重新随机。
+在 Linux 服务端执行以下命令，无参数时进入中文菜单。本地运行 `sudo bash deploy/install.sh` 也一样。菜单从 `/dev/tty` 读取输入，不会把管道中的脚本当作回答。如果没有控制终端，脚本会提示并按非交互默认配置部署。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/3915610/tsubasa/main/deploy/install.sh | sudo bash -s --
 ```
 
-需要跳跃时显式传 `--range`。例如下方命令只监听段首 `30000/UDP`，用 IPv4 iptables `REDIRECT` 将 `30000–50000/UDP` 转到该入口：
+先选择端口模式：
+
+1. **随机固定单端口**（回车默认）：只监听一个 UDP 端口，不添加 `REDIRECT`。首次部署从 `20000–60000` 选择未占用端口；重复运行或升级复用已有入口，不重新随机。
+2. **指定固定端口**：输入 `1–65535` 的入口端口，不开启跳跃。
+3. **端口跳跃范围**：输入 `A-B`（`1 ≤ A < B ≤ 65535`），再输入入口端口，回车取段首。最多 64 口时逐口监听，入口须在段内；超过 64 口时只监听入口，用 IPv4 `REDIRECT` 转发整段，入口可在段外。
+
+然后依次设置节点名称（回车取 `tsubasa`）、密码（输入不回显；回车复用已有密码，没有则随机生成）和 Obfs（回车开启）。确认摘要只显示密码来源，不显示明文。回车或输入 `y` 才开始部署；输入 `n` 或在菜单内按 Ctrl-C 均不改动系统。
+
+**非交互部署：**传入任一部署选项即跳过菜单。自动化任务若要使用默认配置，请显式传 `--non-interactive`：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/3915610/tsubasa/main/deploy/install.sh | sudo bash -s -- --non-interactive
+```
+
+需要跳跃时可直接传 `--range`。例如下方命令只监听段首 `30000/UDP`，用 IPv4 iptables `REDIRECT` 将 `30000–50000/UDP` 转到该入口：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/3915610/tsubasa/main/deploy/install.sh | sudo bash -s -- --range 30000-50000
@@ -32,6 +46,8 @@ curl -fsSL https://raw.githubusercontent.com/3915610/tsubasa/main/deploy/install
 
 | 参数 | 说明 |
 | --- | --- |
+| 无参数 | 有控制终端时进入菜单，确认后部署；无控制终端时提示并使用非交互默认配置。 |
+| `--non-interactive` | 强制跳过菜单；可单独使用，也可与部署选项一起使用。 |
 | `--port PORT` | 指定固定入口 UDP 端口（`1–65535`）。不传端口段时只监听该端口；两项都不传时复用已有入口，首次部署随机选择未占用的高位端口。 |
 | `--range A-B` | 显式启用端口跳跃；不传 `--port` 时固定使用段首作入口。最多 64 个端口时逐口监听，指定的入口须在段内；超过 64 个端口时只监听入口，用 IPv4 `REDIRECT` 将整段转到入口，指定的入口可在段内或段外。 |
 | `--range none` | 显式使用单端口，不启用跳跃；选端口规则与不传 `--range` 相同，兼容旧命令。 |
@@ -48,7 +64,7 @@ curl -fsSL https://raw.githubusercontent.com/3915610/tsubasa/main/deploy/install
 curl -fsSL https://raw.githubusercontent.com/3915610/tsubasa/main/deploy/install.sh | sudo bash -s -- --uninstall
 ```
 
-卸载会停用服务，删除 unit、当前配置、二进制和安装器添加的防火墙规则，保留配置备份与日志。重复运行安装命令可升级或重配，旧配置会备份为 `/etc/tsubasa/tun.env.bak-*`；备份含密码，请按需清理。升级时若要保留跳跃，请再次传入原来的 `--range A-B`，以及原来显式指定的 `--port`（如有）。不传 `--range` 会切回单端口并清理安装器添加的旧跳跃规则。
+卸载会停用服务，删除 unit、当前配置、二进制和安装器添加的防火墙规则，保留配置备份与日志。重复运行安装命令可升级或重配，旧配置会备份为 `/etc/tsubasa/tun.env.bak-*`；备份含密码，请按需清理。升级时若要保留跳跃，请在菜单中再次选择原端口段和入口，或传入原来的 `--range A-B` 及显式指定的 `--port`（如有）。在菜单中选择单端口，或非交互部署时不传 `--range`，都会切回单端口并清理安装器添加的旧跳跃规则。
 
 ### 注意事项
 

@@ -24,6 +24,7 @@ password_given=0
 obfs=1
 uninstall=0
 install_option=0
+non_interactive=0
 work=
 
 die() { printf '错误：%s\n' "$*" >&2; exit 1; }
@@ -33,6 +34,8 @@ need() { command -v "$1" >/dev/null 2>&1 || die "缺少命令：$1"; }
 usage() {
     cat <<'EOF'
 用法：bash deploy/install.sh [选项]
+  无参数            从终端进入中文部署菜单，确认后才部署；无终端时使用默认配置
+  --non-interactive 跳过菜单；不传部署选项时按原默认值部署，适用于自动化
   --port PORT       指定入口 UDP 端口，未指定端口段时只监听该端口
                     两项均未指定时，复用已有入口；首次从 20000–60000 随机选择未占用的 UDP 端口
   --range A-B       启用端口跳跃；未传 --port 时入口取段首
@@ -59,6 +62,7 @@ while (( $# )); do
             esac
             shift 2 ;;
         --no-obfs) obfs=0; install_option=1; shift ;;
+        --non-interactive) non_interactive=1; shift ;;
         --uninstall) uninstall=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "未知参数：$1" ;;
@@ -73,7 +77,7 @@ valid_port() {
 redirect=-
 client_port=
 client_range=
-if (( !uninstall )); then
+validate_install_options() {
     if (( port_given )); then
         valid_port "$port" || die '--port 必须是 1–65535 的整数'
         port=$((10#$port))
@@ -99,16 +103,18 @@ if (( !uninstall )); then
     if (( password_given )); then
         [[ -n $password && ! $password =~ [[:cntrl:]] ]] || die '密码不能为空或含控制字符'
     fi
-fi
+}
 
-(( EUID == 0 )) || die '请以 root 运行（例如使用 sudo）'
-[[ $(uname -s) == Linux && -d /run/systemd/system ]] || die '需要由 systemd 管理的 Linux 主机'
-need systemctl
-systemctl show --property=Version --value >/dev/null 2>&1 || die '无法连接 systemd 系统管理器'
-need flock
-mkdir -p /run/lock
-exec 9>/run/lock/tsubasa-tun-install.lock
-flock -n 9 || die '另一个部署或卸载进程正在运行'
+lock_deployment() {
+    (( EUID == 0 )) || die '请以 root 运行（例如使用 sudo）'
+    [[ $(uname -s) == Linux && -d /run/systemd/system ]] || die '需要由 systemd 管理的 Linux 主机'
+    need systemctl
+    systemctl show --property=Version --value >/dev/null 2>&1 || die '无法连接 systemd 系统管理器'
+    need flock
+    mkdir -p /run/lock
+    exec 9>/run/lock/tsubasa-tun-install.lock
+    flock -n 9 || die '另一个部署或卸载进程正在运行'
+}
 
 cleanup() { if [[ -n $work ]]; then rm -rf -- "$work"; fi; }
 trap cleanup EXIT
@@ -205,8 +211,9 @@ persist_firewall() {
     fi
 }
 
-load_firewall
 if (( uninstall )); then
+    lock_deployment
+    load_firewall
     if [[ -f $unit ]]; then
         systemctl disable --now "$service" || die "无法停用 $service"
     elif systemctl is-active --quiet "$service"; then
@@ -348,6 +355,138 @@ reuse_password() {
     fi
     [[ ! $password =~ [[:cntrl:]] ]] || die '旧密码含控制字符，请用 --password 明确指定'
 }
+
+menu_read() {
+    # FD 8 单独连接控制终端；即使 bash 正从管道解析脚本也不动 stdin。
+    printf '%s' "$1" >&8
+    if [[ ${2-} == secret ]]; then
+        IFS= read -r -s -u 8 answer || { printf '\n' >&8; die '输入中断，未部署'; }
+        printf '\n' >&8
+    else
+        IFS= read -r -u 8 answer || die '输入中断，未部署'
+    fi
+}
+
+deployment_menu() {
+    local answer mode port_text password_text obfs_text lo hi
+    printf '%s\n' '请选择端口模式：' \
+        '  1) 随机固定单端口（默认，已有配置复用入口）' \
+        '  2) 指定固定端口' \
+        '  3) 端口跳跃范围' >&8
+    while :; do
+        menu_read '选择 [1/2/3，回车=1]：'
+        case ${answer:-1} in
+            1)
+                mode=随机固定单端口
+                port_text='复用已有入口；无已有入口时从 20000–60000 选择空闲 UDP 端口'
+                break ;;
+            2)
+                mode=指定固定端口
+                while :; do
+                    menu_read '入口 UDP 端口（1–65535）：'
+                    if valid_port "$answer"; then
+                        port=$((10#$answer))
+                        port_given=1
+                        break
+                    fi
+                    printf '请输入 1–65535 的十进制整数。\n' >&8
+                done
+                port_text=$port
+                break ;;
+            3)
+                mode=端口跳跃
+                while :; do
+                    menu_read '端口段（A-B，例如 30000-30063）：'
+                    if [[ $answer =~ ^([0-9]{1,5})-([0-9]{1,5})$ ]]; then
+                        lo=$((10#${BASH_REMATCH[1]}))
+                        hi=$((10#${BASH_REMATCH[2]}))
+                        if (( lo >= 1 && lo < hi && hi <= 65535 )); then break; fi
+                    fi
+                    printf '请输入 A-B，端点须满足 1 ≤ A < B ≤ 65535。\n' >&8
+                done
+                range_arg=$lo-$hi
+                while :; do
+                    menu_read "入口 UDP 端口（回车=$lo）："
+                    answer=${answer:-$lo}
+                    if ! valid_port "$answer"; then
+                        printf '请输入 1–65535 的十进制整数。\n' >&8
+                        continue
+                    fi
+                    port=$((10#$answer))
+                    if (( hi - lo + 1 <= 64 && (port < lo || port > hi) )); then
+                        printf '最多 64 口时逐口监听，入口须在 %s 内。\n' "$range_arg" >&8
+                        continue
+                    fi
+                    port_given=1
+                    break
+                done
+                port_text="$range_arg（入口 $port）"
+                break ;;
+            *) printf '请选择 1、2 或 3。\n' >&8 ;;
+        esac
+    done
+
+    while :; do
+        menu_read '节点名称（回车=tsubasa）：'
+        name=${answer:-tsubasa}
+        [[ ! $name =~ [[:cntrl:]] ]] && break
+        printf '节点名称不能含控制字符。\n' >&8
+    done
+    while :; do
+        menu_read '密码（不回显；回车=复用已有或随机生成）：' secret
+        if [[ -z $answer ]]; then
+            # 只预览密码来源；确认并取得部署锁后仍按原流程读取配置。
+            if [[ -f $env_file ]]; then reuse_password; fi
+            if [[ -n $password ]]; then password_text=复用已有; else password_text=随机生成; fi
+            password=
+            break
+        elif [[ ! $answer =~ [[:cntrl:]] ]]; then
+            password=$answer
+            password_given=1
+            password_text=自定义
+            break
+        fi
+        printf '密码不能含控制字符。\n' >&8
+    done
+    answer=
+    while :; do
+        menu_read '开启 Obfs？[Y/n]：'
+        case $answer in
+            ''|[yY]) obfs=1; obfs_text=开; break ;;
+            [nN]) obfs=0; obfs_text=关; break ;;
+            *) printf '请输入 y 或 n，回车默认开启。\n' >&8 ;;
+        esac
+    done
+
+    printf '\n部署摘要\n  模式：%s\n  端口：%s\n  节点名称：%s\n  Obfs：%s\n  密码：%s\n' \
+        "$mode" "$port_text" "$name" "$obfs_text" "$password_text" >&8
+    while :; do
+        menu_read '确认部署？[Y/n]：'
+        case $answer in
+            ''|[yY]) return 0 ;;
+            [nN]) printf '已取消，未做改动。\n' >&8; exit 0 ;;
+            *) printf '请输入 y 或 n，回车表示确认。\n' >&8 ;;
+        esac
+    done
+}
+
+if (( !install_option && !non_interactive )); then
+    # /dev/tty 节点可能存在但进程没有控制终端，以实际打开结果为准。
+    if { exec 8<>/dev/tty; } 2>/dev/null; then
+        if [[ -t 8 ]]; then
+            deployment_menu
+        else
+            warn '无可用控制终端，按非交互默认配置部署'
+        fi
+        exec 8>&-
+    else
+        warn '无可用控制终端，按非交互默认配置部署'
+    fi
+fi
+
+validate_install_options
+lock_deployment
+load_firewall
 
 for cmd in git curl ip iptables tar mktemp install journalctl; do need "$cmd"; done
 [[ -c /dev/net/tun ]] || die '缺少 /dev/net/tun；请在系统或容器中启用 TUN'
