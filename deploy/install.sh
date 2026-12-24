@@ -15,7 +15,8 @@ fw_file=$conf/tun-install.firewall
 binary=/usr/local/bin/tsubasa-tun
 tag=tsubasa-tun-install
 
-port=15300
+port=
+port_given=0
 range_arg=
 name=tsubasa
 password=
@@ -32,8 +33,11 @@ need() { command -v "$1" >/dev/null 2>&1 || die "缺少命令：$1"; }
 usage() {
     cat <<'EOF'
 用法：bash deploy/install.sh [选项]
-  --port PORT       入口 UDP 端口，默认 15300
-  --range A-B|none  默认 PORT 到 PORT+7；超过 64 口时使用 REDIRECT
+  --port PORT       指定入口 UDP 端口，未指定端口段时只监听该端口
+                    两项均未指定时，复用已有入口；首次从 20000–60000 随机选择未占用的 UDP 端口
+  --range A-B       启用端口跳跃；未传 --port 时入口取段首
+                    最多 64 口逐口监听，入口须在段内；更大段用 REDIRECT 转到入口，入口可在段外
+  --range none      显式使用单端口，不跳跃；选端口规则与不传 --range 相同
   --password PASS   指定密码；默认复用已有密码，否则生成 24 位随机密码
   --name NAME       节点显示名，默认 tsubasa
   --no-obfs         关闭 Obfs
@@ -48,7 +52,7 @@ while (( $# )); do
             (( $# >= 2 )) || die "$1 缺少参数"
             install_option=1
             case "$1" in
-                --port) port=$2 ;;
+                --port) port=$2; port_given=1 ;;
                 --range) [[ -n $2 ]] || die '--range 不能为空'; range_arg=$2 ;;
                 --password) password=$2; password_given=1 ;;
                 --name) name=$2 ;;
@@ -70,35 +74,25 @@ redirect=-
 client_port=
 client_range=
 if (( !uninstall )); then
-    valid_port "$port" || die '--port 必须是 1–65535 的整数'
-    port=$((10#$port))
-    client_port=$port
-    listen=$port
-    input=$port
-    if [[ $range_arg != none ]]; then
-        if [[ -z $range_arg ]]; then
-            first=$port
-            last=$((port + 7))
-            (( last <= 65535 )) || die '默认段超过 65535；请指定 --range none 或一个有效端口段'
-        else
-            [[ $range_arg =~ ^([0-9]{1,5})-([0-9]{1,5})$ ]] || die '--range 必须是 A-B 或 none'
-            first=${BASH_REMATCH[1]}
-            last=${BASH_REMATCH[2]}
-            valid_port "$first" && valid_port "$last" || die '端口段端点必须在 1–65535'
-            first=$((10#$first))
-            last=$((10#$last))
-            (( first < last )) || die '端口段起点必须小于终点'
-        fi
+    if (( port_given )); then
+        valid_port "$port" || die '--port 必须是 1–65535 的整数'
+        port=$((10#$port))
+    fi
+    if [[ -n $range_arg && $range_arg != none ]]; then
+        [[ $range_arg =~ ^([0-9]{1,5})-([0-9]{1,5})$ ]] || die '--range 必须是 A-B 或 none'
+        first=${BASH_REMATCH[1]}
+        last=${BASH_REMATCH[2]}
+        valid_port "$first" && valid_port "$last" || die '端口段端点必须在 1–65535'
+        first=$((10#$first))
+        last=$((10#$last))
+        (( first < last )) || die '端口段起点必须小于终点'
 
+        if (( !port_given )); then port=$first; fi
         client_range=$first-$last
         if (( last - first + 1 <= 64 )); then
             (( port >= first && port <= last )) || die '小段真监听时，--port 必须在端口段内'
-            listen=$client_range
-            input=$first:$last
         else
             redirect=$first:$last
-            # 段首也是可用的外部握手端口。保持客户端基准端口在段内。
-            if (( port < first || port > last )); then client_port=$first; fi
         fi
     fi
     [[ -n $name && ! $name =~ [[:cntrl:]] ]] || die '节点名不能为空或含控制字符'
@@ -229,6 +223,92 @@ if (( uninstall )); then
     exit 0
 fi
 
+# 不执行 env 文件。单口从 -listen 读取；旧的真监听段优先复用安装器
+# 防火墙状态中与该段匹配的入口，状态缺失时复用段首。
+reuse_port() {
+    local line raw= saved= start end i seen=0
+    local invalid='旧配置的监听端口无法识别，请用 --port 明确指定'
+    local -a words=()
+    while IFS= read -r line || [[ -n $line ]]; do
+        if [[ $line =~ ^[[:blank:]]*TSUBASA_FLAGS[[:blank:]]*=(.*)$ ]]; then
+            raw=${BASH_REMATCH[1]}
+            seen=1
+        fi
+    done < "$env_file"
+    (( seen )) || return 0
+
+    raw=${raw#"${raw%%[![:blank:]]*}"}
+    raw=${raw%"${raw##*[![:blank:]]}"}
+    if [[ $raw == \"*\" || $raw == \'*\' ]]; then
+        raw=${raw:1:${#raw}-2}
+    fi
+    IFS=$' \t' read -r -a words <<< "$raw"
+    for ((i=0; i<${#words[@]}; i++)); do
+        case "${words[i]}" in
+            -listen)
+                i=$((i + 1))
+                saved=${words[i]-}
+                ;;
+            -listen=*) saved=${words[i]#-listen=} ;;
+        esac
+    done
+
+    if [[ $saved =~ ^:([0-9]{1,5})-([0-9]{1,5})$ ]]; then
+        start=${BASH_REMATCH[1]}
+        end=${BASH_REMATCH[2]}
+        valid_port "$start" && valid_port "$end" || die "$invalid"
+        start=$((10#$start))
+        end=$((10#$end))
+        (( start < end )) || die "$invalid"
+        port=$start
+        if [[ $old_input == "$start:$end" && $old_redirect == - && -n $old_port ]] &&
+           (( 10#$old_port >= start && 10#$old_port <= end )); then
+            port=$((10#$old_port))
+        fi
+    elif [[ $saved == :* ]] && valid_port "${saved#:}"; then
+        port=$((10#${saved#:}))
+    else
+        die "$invalid"
+    fi
+}
+
+pick_random_port() {
+    local first_port=20000 last_port=60000 count seed limit snapshot hex candidate offset i
+    local -a tables=(/proc/net/udp)
+    local -A occupied=()
+
+    need od
+    if [[ -e /proc/net/udp6 ]]; then tables+=(/proc/net/udp6); fi
+    snapshot=$(awk 'FNR > 1 && split($2, addr, ":") == 2 { print toupper(addr[2]) }' "${tables[@]}") ||
+        die '无法读取本机 UDP 端口占用情况，请检查 /proc/net/udp 或用 --port 明确指定'
+    while IFS= read -r hex; do
+        if [[ $hex =~ ^[0-9A-F]{4}$ ]]; then occupied[$hex]=1; fi
+    done <<< "$snapshot"
+
+    count=$((last_port - first_port + 1))
+    limit=$((4294967296 - 4294967296 % count))
+    while :; do
+        seed=$(od -An -N4 -tu4 /dev/urandom) || die '随机端口生成失败'
+        read -r seed <<< "$seed"
+        [[ $seed =~ ^[0-9]{1,10}$ ]] || die '随机端口生成失败'
+        if (( 10#$seed < limit )); then
+            offset=$((10#$seed % count))
+            break
+        fi
+    done
+
+    # 从随机起点扫描一圈；端口较满时也不会因随机重试耗尽而漏掉空闲端口。
+    for ((i=0; i<count; i++)); do
+        candidate=$((first_port + (offset + i) % count))
+        printf -v hex '%04X' "$candidate"
+        if [[ ! ${occupied[$hex]+x} ]]; then
+            port=$candidate
+            return 0
+        fi
+    done
+    die "UDP $first_port–$last_port 内没有空闲端口，请用 --port 明确指定"
+}
+
 # 不执行 env 文件。读取本脚本写入的双引号格式，也兼容常见的单引号和
 # 不带空白/转义的旧密码；对其他手写格式明确报错，避免静默换密码。
 reuse_password() {
@@ -271,6 +351,7 @@ reuse_password() {
 
 for cmd in git curl ip iptables tar mktemp install journalctl; do need "$cmd"; done
 [[ -c /dev/net/tun ]] || die '缺少 /dev/net/tun；请在系统或容器中启用 TUN'
+if [[ -z $port && -f $env_file ]]; then reuse_port; fi
 if (( !password_given )); then
     if [[ -f $env_file ]]; then reuse_password; fi
     if [[ -z $password ]]; then
@@ -325,6 +406,21 @@ CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOFLAGS='' \
     "$go_cmd" build -mod=readonly -buildmode=exe -trimpath -ldflags '-s -w' \
     -o "$work/tsubasa-tun" ./cmd/tsubasa-tun ||
     die "编译 cmd/tsubasa-tun 失败（go.mod 要求 Go $required）；旧服务未被修改"
+
+# 尽量接近启动时检查空闲端口；复用的端口可能仍由旧服务监听，不重新抽取。
+if [[ -z $port ]]; then pick_random_port; fi
+client_port=$port
+listen=$port
+input=$port
+if [[ -n $client_range ]]; then
+    if [[ $redirect == - ]]; then
+        listen=$client_range
+        input=$first:$last
+    elif (( port < first || port > last )); then
+        # 段首也是可用的外部握手端口。保持客户端基准端口在段内。
+        client_port=$first
+    fi
+fi
 
 obfs_flag=-obfs
 obfs_text=开
@@ -416,11 +512,14 @@ printf '\n服务状态：%s（active）\n实际监听：UDP %s\n' "$service" "$l
 if [[ $redirect != - ]]; then
     printf '对外跳跃段：UDP %s → %s（IPv4 REDIRECT）\n' "$client_range" "$port"
 fi
+if [[ -n $client_range ]]; then
+    printf '入口端口已固定；用相同端口参数重复运行或升级时不变。\n'
+else
+    printf '端口已固定；不指定新端口或端口段时，重复运行或升级会复用该端口。\n'
+fi
 printf '\n客户端填写：\n  节点名：%s\n  服务器：%s\n  端口：%s\n' "$name" "$server_ip" "$client_port"
 if [[ -n $client_range ]]; then
     printf '  Port Range：%s\n  Port Hop Seconds：30\n' "$client_range"
-else
-    printf '  Port Range：留空\n  Port Hop Seconds：0（单端口，不跳跃）\n'
 fi
 printf '  FEC：开\n  Obfs：%s\n  Paths：4\n  密码：%s\n' "$obfs_text" "$password"
 printf '请妥善保存密码；本次部署只在此处显示一次。公网 IP 探测不验证入站可达性。\n'
