@@ -58,9 +58,52 @@ func (c *Client) dialFailed(server, tried *net.UDPAddr) uint16 {
 	if p == nil || len(p.ports) < 2 {
 		return 0
 	}
-	i := slices.Index(p.ports, uint16(tried.Port))
-	p.port = p.ports[(i+1)%len(p.ports)]
+	p.port = successor(p.ports, uint16(tried.Port))
 	return p.port
+}
+
+// successor returns the first port when after is not on the list.
+// The caller supplies a nonempty list.
+func successor(ports []uint16, after uint16) uint16 {
+	return ports[(slices.Index(ports, after)+1)%len(ports)]
+}
+
+// nextHopLocked uses the same cyclic advancement as dialFailed, but skips
+// the serving port. A failed timed attempt has its own cursor: explore may
+// still call dialOn while that attempt is in flight.
+func (c *Client) nextHopLocked(server *net.UDPAddr, after, retry uint16) uint16 {
+	if c.cfg.PortHop == 0 {
+		return 0
+	}
+	var ports []uint16
+	if c.cfg.PortRange != "" {
+		// The configured range belongs to the timer. learnPorts can update
+		// the ordinary dial plan without replacing this range.
+		var err error
+		ports, err = parsePortRange(c.cfg.PortRange)
+		if err != nil {
+			return 0
+		}
+	} else if p := c.dial[server.String()]; p != nil {
+		ports = p.ports
+	}
+	if len(ports) < 2 || len(ports) > 64 {
+		return 0
+	}
+	// Keep advertised order, but never schedule from malformed offers.
+	for i, port := range ports {
+		if port == 0 || slices.Contains(ports[:i], port) {
+			return 0
+		}
+	}
+	if retry != 0 && retry != c.began && slices.Contains(ports, retry) {
+		return retry
+	}
+	next := successor(ports, after)
+	if next == c.began {
+		next = successor(ports, next)
+	}
+	return next
 }
 
 // dialOn sends the next handshake with server to port, found answering.

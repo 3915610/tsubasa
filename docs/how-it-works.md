@@ -342,6 +342,22 @@ a third of the one given: new source ports, a handshake of its own under
 whatever look is set, new keys and identifiers. What an observer sees is
 then a flow of minutes to one port, not of days. It is off unless asked for.
 
+*Option: `-port-hop DURATION` and `-port-range FIRST-LAST` on a client
+(`tsubasa-client`, `tsubasa-tun`).* With `-port-hop 30s` a client tries a
+new UDP session on another destination port at fixed intervals: only a
+session that has carried application traffic since its handshake is
+eligible, the new session takes over after a successful handshake and the
+old one then drains, and a failed attempt leaves the serving session in
+place and advances the next timed attempt. It works with a single path
+and does not change how flows are chosen for quality within a session.
+`-port-range 15300-15307` chooses the server ports explicitly (both ends
+included, 2 to 64 ports within 1-65535; the server must already listen on
+them, as with `-listen :15300-15307`); without it the client waits until
+it learns the server's ports. `-port-hop` defaults to `0` (off), a
+nonzero interval must be at least `5s`, and a range alone does not enable
+hopping. Explicit fake-TCP is incompatible with port hopping; `auto`
+applies it only to UDP handshakes.
+
 Either way the new session serves before the old is let go, and takes the
 old one's place at the server on the client's word: the client says on the
 new session which one it leaves, with a packet of the old session inside as

@@ -54,6 +54,8 @@ func main() {
 	reorderDepth := flag.Int("reorder-depth", 0, "how many datagrams ahead of a missing one the receiver holds before giving it up without waiting longer (0 = the default, 256; made a power of two)")
 	keepalive := flag.Duration("keepalive", 15*time.Second, "keepalive interval (0 to disable)")
 	hop := flag.Duration("hop", 0, "after about this long (give or take a third) a session that has carried something is left for a new one, from fresh source ports and with a handshake of its own; the new one serves before the old is let go, and streams go on across it. A session is then a flow of minutes to one port, not of days (0: never)")
+	portHop := flag.Duration("port-hop", 0, "fixed interval for trying a new UDP session on another server port (0 disables; minimum 5s)")
+	portRange := flag.String("port-range", "", "inclusive FIRST-LAST for -port-hop (2..64 ports; default: advertised ports)")
 	metricsAddr := flag.String("metrics", "", "serve metrics at this address (e.g. 127.0.0.1:9300; JSON at /, Prometheus at /metrics)")
 	password := flag.String("password", "", "PSK password (prefer TSUBASA_PASSWORD env)")
 	verbose := flag.Bool("v", false, "verbose logging")
@@ -124,8 +126,10 @@ func main() {
 		Transport:   *transport,
 		Reorder:     *reorder,
 		ReorderHold: *reorderHold, ReorderDepth: *reorderDepth,
-		Paths: *paths,
-		Hop:   *hop,
+		Paths:     *paths,
+		Hop:       *hop,
+		PortHop:   *portHop,
+		PortRange: *portRange,
 	}
 	cfg.Calib.DiscoverMTU = *pmtu
 	if *report > 0 {

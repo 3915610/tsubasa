@@ -112,15 +112,17 @@ type Config struct {
 	// before the old one is let go, and streams go on across it. To an
 	// observer a session is then a flow of minutes to one address and port,
 	// not of days. 0: never.
-	Hop      time.Duration
-	noPQ     bool                                      // tests: do not announce the post-quantum exchange
-	judgeOn  int                                       // tests: packets a path is judged on (link.JudgeOn); 0 for the link's own
-	wayOutOf func(server *net.UDPAddr) (net.IP, error) // tests: the local address a socket to server would have
-	carry    *CarryPort                                // the session's wire is a channel of a chain, not a socket (NewCarriedClient)
-	bare     bool                                      // this end carries for others, and takes bare payloads to carry (crypto.CapCarry)
-	relays   bool                                      // this end is a chain's relay: it says how the hops beyond it are doing (crypto.CapHops)
-	noBare   bool                                      // tests: it carries, but does not announce crypto.CapCarry
-	Router   PacketRouter                              // Client (VPN): optional per-app router; nil = plain split tunnel (unchanged path)
+	Hop       time.Duration
+	PortHop   time.Duration                             // Client: fixed interval for trying a new session on another UDP port; 0 disables it.
+	PortRange string                                    // Client: inclusive FIRST-LAST for PortHop; empty uses the server's ports.
+	noPQ      bool                                      // tests: do not announce the post-quantum exchange
+	judgeOn   int                                       // tests: packets a path is judged on (link.JudgeOn); 0 for the link's own
+	wayOutOf  func(server *net.UDPAddr) (net.IP, error) // tests: the local address a socket to server would have
+	carry     *CarryPort                                // the session's wire is a channel of a chain, not a socket (NewCarriedClient)
+	bare      bool                                      // this end carries for others, and takes bare payloads to carry (crypto.CapCarry)
+	relays    bool                                      // this end is a chain's relay: it says how the hops beyond it are doing (crypto.CapHops)
+	noBare    bool                                      // tests: it carries, but does not announce crypto.CapCarry
+	Router    PacketRouter                              // Client (VPN): optional per-app router; nil = plain split tunnel (unchanged path)
 	// Peers (Server) are clients with a key of their own, each optionally bound
 	// to the inner addresses it may use; see Peer. A server with peers may leave
 	// PSK empty, and then serves nobody else.
@@ -1977,6 +1979,7 @@ type Client struct {
 	askedOnce sync.Once
 	dial      map[string]*dialPlan // by server: its ports, and which the next handshake goes to (dialports.go)
 	began     uint16               // the port the session was made on
+	hopRetry  uint16               // next timed attempt after a failure, for the serving session only
 	lastTX    time.Time            // last time an application datagram was sent (health)
 	silence   chan *link.Link      // a session found silent (ackLoop), for failoverLoop
 	// last calibration result, replayed onto a fresh link after re-handshake
@@ -2166,6 +2169,9 @@ func (c *Client) Start(ctx context.Context) error {
 	}
 	if c.cfg.Hop > 0 {
 		run(func() { c.hopLoop(ctx) })
+	}
+	if c.cfg.PortHop > 0 {
+		run(func() { c.portHopLoop(ctx) })
 	}
 	run(func() { c.watchWayOut(ctx) })
 	run(func() { c.exploreLoop(ctx) })
@@ -3056,19 +3062,35 @@ type dialed struct {
 // dialServer makes a handshake with server idx, on the port and transport it is
 // to be reached by.
 func (c *Client) dialServer(idx int) dialed {
+	return c.dialServerOn(idx, c.currentWireFakeTCP(), 0)
+}
+
+// dialServerOn uses the transport chosen for this handshake. A nonzero port
+// is local to a timed UDP attempt, not the destination for other callers.
+func (c *Client) dialServerOn(idx int, fakeTCP bool, port uint16) dialed {
 	server := c.servers[idx]
 	cfg := c.cfg
-	d := dialed{idx: idx, fakeTCP: c.currentWireFakeTCP()}
+	d := dialed{idx: idx, fakeTCP: fakeTCP}
 	if d.fakeTCP { // explicit fake-TCP, or transport=auto chose fake-TCP for this (re)handshake
 		cfg.Transport = "faketcp"
 	} else if cfg.Transport == "auto" {
 		cfg.Transport = "udp"
 	}
-	d.addr = c.dialAddr(server)
+	if !fakeTCP && port != 0 {
+		d.addr = &net.UDPAddr{IP: server.IP, Zone: server.Zone, Port: int(port)}
+	} else {
+		d.addr = c.dialAddr(server)
+	}
 	start := time.Now()
 	d.tun, d.link, d.err = dialHandshake(d.addr, cfg, c.obf)
 	d.took = time.Since(start)
 	if d.err != nil {
+		if !fakeTCP && port != 0 {
+			c.mu.Lock()
+			c.hopRetry = c.nextHopLocked(server, port, 0)
+			c.mu.Unlock()
+			return d
+		}
 		if next := c.dialFailed(server, d.addr); next != 0 {
 			c.cfg.logf("no answer on port %d: the next handshake goes to port %d", d.addr.Port, next)
 		}
@@ -3088,6 +3110,7 @@ func (c *Client) install(d dialed) {
 	}
 	c.madeIn[d.idx] = d.took
 	c.began = uint16(addr.Port)
+	c.hopRetry = 0
 	old, oldLink := c.tun, c.link
 	sameServer := c.sessionOf == server.String()
 	c.sessionOf = server.String()
@@ -3879,6 +3902,10 @@ func (c *Client) hopLoop(ctx context.Context) {
 			return
 		case <-t.C:
 			t.Reset(jittered(c.cfg.Hop))
+			if c.cfg.PortHop > 0 {
+				c.usedHop(false)
+				continue
+			}
 			c.mu.Lock()
 			used := c.lastTX.After(c.lastHS)
 			c.mu.Unlock()
@@ -3887,6 +3914,54 @@ func (c *Client) hopLoop(ctx context.Context) {
 			}
 		}
 	}
+}
+
+func (c *Client) portHopLoop(ctx context.Context) {
+	t := time.NewTicker(c.cfg.PortHop)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			c.usedHop(true)
+		}
+	}
+}
+
+// usedHop serializes both timers' decisions with installation. In particular,
+// a timer that waited for a handshake must examine the session now serving.
+func (c *Client) usedHop(changePort bool) {
+	c.hsMu.Lock()
+	defer c.hsMu.Unlock()
+	c.mu.Lock()
+	if !c.lastTX.After(c.lastHS) || time.Since(c.lastHS) < 1500*time.Millisecond {
+		c.mu.Unlock()
+		return
+	}
+	idx, began := c.serverIdx, c.began
+	c.mu.Unlock()
+
+	fakeTCP := c.currentWireFakeTCP()
+	var port uint16
+	if changePort {
+		if fakeTCP {
+			return
+		}
+		c.mu.Lock()
+		port = c.nextHopLocked(c.servers[idx], began, c.hopRetry)
+		c.mu.Unlock()
+		if port == 0 {
+			return
+		}
+		c.cfg.logf("port hop: session port %d -> %d (every %s)", began, port, c.cfg.PortHop)
+	}
+	d := c.dialServerOn(idx, fakeTCP, port)
+	if d.err != nil {
+		c.cfg.logf("reconnect: %v", d.err)
+		return
+	}
+	c.install(d)
 }
 
 // countNil is how many of errs are nil.

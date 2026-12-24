@@ -80,6 +80,8 @@ func main() {
 	transport := flag.String("transport", "udp", "wire transport: udp | faketcp | auto. faketcp carries the wire under TCP headers, for paths that discard UDP (Linux as root, or Windows as administrator with WinDivert.dll and WinDivert64.sys beside the executable). auto, on a client, is UDP, and faketcp where it is counted to deliver more (a UDP that loses is tried against it now and then, and one that answers nothing is left at once); on a server it listens on both, which such a client needs.")
 	keepalive := flag.Duration("keepalive", 15*time.Second, "client: keepalive interval (0 disables)")
 	hop := flag.Duration("hop", 0, "client: after about this long (give or take a third) a session that has carried something is left for a new one, from fresh source ports and with a handshake of its own; the new one serves before the old is let go, and streams go on across it. A session is then a flow of minutes to one port, not of days (0: never)")
+	portHop := flag.Duration("port-hop", 0, "client: fixed interval for trying a new UDP session on another server port (0 disables; minimum 5s)")
+	portRange := flag.String("port-range", "", "client: inclusive FIRST-LAST for -port-hop (2..64 ports; default: advertised ports)")
 	metricsAddr := flag.String("metrics", "", "client: serve metrics at this address (JSON at /, Prometheus at /metrics)")
 	idle := flag.Duration("idle", 2*time.Minute, "server: drop sessions idle longer than this")
 	tailRepair := flag.Bool("tail-repair", true, "server, with -streams: send repair packets behind what streams send, ahead of its loss, so that what is lost is rebuilt on arrival; without it repairs go once a loss is found, a round trip later")
@@ -197,6 +199,7 @@ func main() {
 	if *mode != "server" {
 		cfg.Paths = *paths
 		cfg.Hop = *hop
+		cfg.PortHop, cfg.PortRange = *portHop, *portRange
 		cfg.LookName = *lookName
 	} else {
 		cfg.Streams = *streams

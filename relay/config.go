@@ -5,12 +5,45 @@ package relay
 import (
 	"fmt"
 	"math"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/AFK-in-RL/tsubasa/crypto"
 	"github.com/AFK-in-RL/tsubasa/internal/fec"
 	"github.com/AFK-in-RL/tsubasa/internal/frame"
 	"github.com/AFK-in-RL/tsubasa/sizing"
 )
+
+// parsePortRange expands an inclusive decimal range. Work in int until both
+// the endpoints and the length have been checked (the last port can be 65535).
+func parsePortRange(s string) ([]uint16, error) {
+	first, last, ok := strings.Cut(s, "-")
+	endpoint := func(s string) int {
+		if s == "" {
+			return 0
+		}
+		for i := range s {
+			if s[i] < '0' || s[i] > '9' {
+				return 0
+			}
+		}
+		n, err := strconv.ParseUint(s, 10, 16)
+		if err != nil {
+			return 0
+		}
+		return int(n)
+	}
+	lo, hi := endpoint(first), endpoint(last)
+	if !ok || lo == 0 || hi <= lo || hi-lo+1 > 64 {
+		return nil, fmt.Errorf("relay config: invalid port range %q (want FIRST-LAST, 2..64 ports within 1..65535)", s)
+	}
+	ports := make([]uint16, hi-lo+1)
+	for i := range ports {
+		ports[i] = uint16(lo + i)
+	}
+	return ports, nil
+}
 
 // Validate checks the effective sizing budget before a command touches sockets,
 // TUN devices, or host routes. It mirrors the setup mutations applied to Link:
@@ -27,6 +60,17 @@ func (c Config) Validate() error {
 	case "", "udp", "faketcp", "auto":
 	default:
 		return fmt.Errorf("relay config: invalid transport %q", c.Transport)
+	}
+	if c.PortHop != 0 && c.PortHop < 5*time.Second {
+		return fmt.Errorf("relay config: port hop must be zero or at least 5s")
+	}
+	if c.PortHop != 0 && c.Transport == "faketcp" {
+		return fmt.Errorf("relay config: port hop needs UDP, not faketcp")
+	}
+	if c.PortRange != "" {
+		if _, err := parsePortRange(c.PortRange); err != nil {
+			return err
+		}
 	}
 	if c.Idle < 0 || c.Report < 0 || c.Autotune < 0 || c.ReorderHold < 0 {
 		return fmt.Errorf("relay config: durations must not be negative")
