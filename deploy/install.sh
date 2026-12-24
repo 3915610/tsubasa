@@ -14,6 +14,15 @@ env_file=$conf/tun.env
 fw_file=$conf/tun-install.firewall
 binary=/usr/local/bin/tsubasa-tun
 tag=tsubasa-tun-install
+link_file=$conf/client-link.txt
+manager=/usr/local/bin/tsubasa-manage
+script_file=
+if [[ -n ${BASH_SOURCE[0]-} && -f $0 ]]; then
+    case $0 in /*) script_file=$0 ;; */*) script_file=$PWD/$0 ;; esac
+fi
+saved_range=
+saved_obfs=0
+show=0
 
 port=
 port_given=0
@@ -34,7 +43,8 @@ need() { command -v "$1" >/dev/null 2>&1 || die "缺少命令：$1"; }
 usage() {
     cat <<'EOF'
 用法：bash deploy/install.sh [选项]
-  无参数            从终端进入中文部署菜单，确认后才部署；无终端时使用默认配置
+  无参数            有终端时进入管理菜单（未部署则进入部署菜单）；无终端时按默认配置部署
+  --show            查看已有客户端配置并刷新导入链接，不部署
   --non-interactive 跳过菜单；不传部署选项时按原默认值部署，适用于自动化
   --port PORT       指定入口 UDP 端口，未指定端口段时只监听该端口
                     两项均未指定时，复用已有入口；首次从 20000–60000 随机选择未占用的 UDP 端口
@@ -63,12 +73,14 @@ while (( $# )); do
             shift 2 ;;
         --no-obfs) obfs=0; install_option=1; shift ;;
         --non-interactive) non_interactive=1; shift ;;
+        --show) show=1; shift ;;
         --uninstall) uninstall=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "未知参数：$1" ;;
     esac
 done
 (( !uninstall || !install_option )) || die '--uninstall 不能与部署选项混用'
+(( !show || (!install_option && !non_interactive && !uninstall) )) || die '--show 请单独使用'
 
 valid_port() {
     [[ $1 =~ ^[0-9]{1,5}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 ))
@@ -110,6 +122,10 @@ lock_deployment() {
     [[ $(uname -s) == Linux && -d /run/systemd/system ]] || die '需要由 systemd 管理的 Linux 主机'
     need systemctl
     systemctl show --property=Version --value >/dev/null 2>&1 || die '无法连接 systemd 系统管理器'
+    lock_files
+}
+
+lock_files() {
     need flock
     mkdir -p /run/lock
     exec 9>/run/lock/tsubasa-tun-install.lock
@@ -211,7 +227,7 @@ persist_firewall() {
     fi
 }
 
-if (( uninstall )); then
+uninstall_service() {
     lock_deployment
     load_firewall
     if [[ -f $unit ]]; then
@@ -223,17 +239,18 @@ if (( uninstall )); then
         firewall delete "$old_input" "$old_redirect" "$old_port"
         persist_firewall
     fi
-    rm -f -- "$unit" "$env_file" "$binary" "$fw_file"
+    rm -f -- "$unit" "$env_file" "$binary" "$fw_file" "$manager" "$link_file"
     systemctl daemon-reload
     systemctl reset-failed "$service" 2>/dev/null || true
     printf '已卸载。保留 %s 目录、tun.env.bak-* 备份和系统日志；备份含密码，请按需清理。\n' "$conf"
-    exit 0
-fi
+}
 
 # 不执行 env 文件。单口从 -listen 读取；旧的真监听段优先复用安装器
 # 防火墙状态中与该段匹配的入口，状态缺失时复用段首。
 reuse_port() {
     local line raw= saved= start end i seen=0
+    saved_range=
+    saved_obfs=0
     local invalid='旧配置的监听端口无法识别，请用 --port 明确指定'
     local -a words=()
     while IFS= read -r line || [[ -n $line ]]; do
@@ -257,6 +274,8 @@ reuse_port() {
                 saved=${words[i]-}
                 ;;
             -listen=*) saved=${words[i]#-listen=} ;;
+            -obfs|-obfs=true) saved_obfs=1 ;;
+            -obfs=false) saved_obfs=0 ;;
         esac
     done
 
@@ -267,6 +286,7 @@ reuse_port() {
         start=$((10#$start))
         end=$((10#$end))
         (( start < end )) || die "$invalid"
+        saved_range=$start-$end
         port=$start
         if [[ $old_input == "$start:$end" && $old_redirect == - && -n $old_port ]] &&
            (( 10#$old_port >= start && 10#$old_port <= end )); then
@@ -367,10 +387,11 @@ menu_read() {
     fi
 }
 
-deployment_menu() {
-    local answer mode port_text password_text obfs_text lo hi
+port_menu() {
+    local answer lo hi label='随机固定单端口（默认，已有配置复用入口）'
+    if [[ ${1-} == change ]]; then label='重新随机选择空闲固定单端口'; fi
     printf '%s\n' '请选择端口模式：' \
-        '  1) 随机固定单端口（默认，已有配置复用入口）' \
+        "  1) $label" \
         '  2) 指定固定端口' \
         '  3) 端口跳跃范围' >&8
     while :; do
@@ -379,6 +400,11 @@ deployment_menu() {
             1)
                 mode=随机固定单端口
                 port_text='复用已有入口；无已有入口时从 20000–60000 选择空闲 UDP 端口'
+                if [[ ${1-} == change ]]; then
+                    pick_random_port
+                    port_given=1
+                    port_text=$port
+                fi
                 break ;;
             2)
                 mode=指定固定端口
@@ -425,6 +451,11 @@ deployment_menu() {
             *) printf '请选择 1、2 或 3。\n' >&8 ;;
         esac
     done
+}
+
+deployment_menu() {
+    local answer mode port_text password_text obfs_text
+    port_menu
 
     while :; do
         menu_read '节点名称（回车=tsubasa）：'
@@ -470,25 +501,12 @@ deployment_menu() {
     done
 }
 
-if (( !install_option && !non_interactive )); then
-    # /dev/tty 节点可能存在但进程没有控制终端，以实际打开结果为准。
-    if { exec 8<>/dev/tty; } 2>/dev/null; then
-        if [[ -t 8 ]]; then
-            deployment_menu
-        else
-            warn '无可用控制终端，按非交互默认配置部署'
-        fi
-        exec 8>&-
-    else
-        warn '无可用控制终端，按非交互默认配置部署'
-    fi
-fi
-
+deploy() {
 validate_install_options
-lock_deployment
+if [[ ${1-} != locked ]]; then lock_deployment; fi
 load_firewall
 
-for cmd in git curl ip iptables tar mktemp install journalctl; do need "$cmd"; done
+for cmd in git curl ip iptables tar mktemp install journalctl base64; do need "$cmd"; done
 [[ -c /dev/net/tun ]] || die '缺少 /dev/net/tun；请在系统或容器中启用 TUN'
 if [[ -z $port && -f $env_file ]]; then reuse_port; fi
 if (( !password_given )); then
@@ -562,13 +580,10 @@ if [[ -n $client_range ]]; then
 fi
 
 obfs_flag=-obfs
-obfs_text=开
-if (( !obfs )); then obfs_flag=-obfs=false; obfs_text=关; fi
+if (( !obfs )); then obfs_flag=-obfs=false; fi
 flags="-mode server -listen :$listen -tun-addr 10.9.0.1/24 -gateway -fec $obfs_flag -streams -v"
-encoded=${password//\\/\\\\}
-encoded=${encoded//\"/\\\"}
-printf 'TSUBASA_PASSWORD="%s"\nTSUBASA_FLAGS=%s\n' "$encoded" "$flags" > "$work/tun.env"
-unset encoded
+{ password_line; printf 'TSUBASA_FLAGS=%s
+' "$flags"; } > "$work/tun.env"
 
 caps='CAP_NET_ADMIN CAP_NET_RAW'
 if (( port < 1024 )) || [[ -n $client_range && $redirect == - && ${listen%-*} -lt 1024 ]]; then
@@ -637,6 +652,15 @@ systemctl enable --now "$service" || startup_failed
 sleep 2
 systemctl is-active --quiet "$service" || startup_failed
 
+install_manager
+printf '\n服务状态：%s（active）\n实际监听：UDP %s\n' "$service" "$listen"
+if [[ $redirect != - ]]; then
+    printf '对外跳跃段：UDP %s → %s（IPv4 REDIRECT）\n' "$client_range" "$port"
+fi
+print_client_config
+printf '\n卸载：curl -fsSL %s | sudo bash -s -- --uninstall\n' "$installer"
+}
+
 valid_ipv4() {
     local octet
     [[ $1 =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
@@ -644,22 +668,233 @@ valid_ipv4() {
         (( 10#$octet <= 255 )) || return 1
     done
 }
-server_ip=$(curl -4 -fsS --connect-timeout 3 --max-time 6 https://ifconfig.me/ip 2>/dev/null) || server_ip=
-if ! valid_ipv4 "$server_ip"; then server_ip='探测失败，请手动填服务器公网 IPv4 或域名'; fi
 
-printf '\n服务状态：%s（active）\n实际监听：UDP %s\n' "$service" "$listen"
-if [[ $redirect != - ]]; then
-    printf '对外跳跃段：UDP %s → %s（IPv4 REDIRECT）\n' "$client_range" "$port"
+password_line() {
+    local encoded=${password//\\/\\\\}
+    printf 'TSUBASA_PASSWORD="%s"\n' "${encoded//\"/\\\"}"
+}
+
+json_escape() {
+    local value=${1//\\/\\\\}
+    printf '%s' "${value//\"/\\\"}"
+}
+
+print_client_config() {
+    local ip hop=0 ob=false text=关 payload link tmp
+    need curl
+    need base64
+    ip=$(curl -4 -fsS --connect-timeout 3 --max-time 6 https://ifconfig.me/ip 2>/dev/null) || ip=
+    if ! valid_ipv4 "$ip"; then ip=; fi
+    if [[ -n $client_range ]]; then hop=30; fi
+    if (( obfs )); then ob=true; text=开; fi
+    printf '\n客户端填写：\n  节点名：%s\n  服务器：%s\n  端口：%s\n' \
+        "$name" "${ip:-探测失败，请手动填服务器公网 IPv4 或域名}" "$client_port"
+    if [[ -n $client_range ]]; then printf '  Port Range：%s\n' "$client_range"; fi
+    printf '  Port Hop Seconds：%s\n  FEC：开\n  Obfs：%s\n  Paths：4\n  密码：%s\n' \
+        "$hop" "$text" "$password"
+    printf '公网 IP 探测不验证入站可达性。链接文件 %s 含密码，请勿外发。\n' "$link_file"
+    if [[ -z $ip ]]; then
+        warn '未生成链接；已有链接文件未覆盖，可能仍含旧 IP、端口或密码。请使用上方清单。'
+        return 0
+    fi
+    payload=$(printf '{"v":1,"name":"%s","servers":["%s:%s"],"password":"%s","fec":true,"obfs":%s,"paths":4,"portRange":"%s","portHopSeconds":%s}' \
+        "$(json_escape "$name")" "$ip" "$client_port" "$(json_escape "$password")" \
+        "$ob" "$client_range" "$hop" | base64) || die '无法编码导入链接'
+    payload=${payload//$'\n'/}
+    payload=${payload//+/-}
+    payload=${payload//\//_}
+    link=tsubasa://import/v1/${payload%%=*}
+    printf '\n复制下一整行到 NekoBox 导入（含密码）：\n%s\n' "$link"
+    tmp=$(mktemp "$link_file.tmp.XXXXXX") || { warn "无法刷新 $link_file，请勿使用旧文件"; return 0; }
+    if ! { printf '%s\n' "$link" > "$tmp" && chown root:root "$tmp" &&
+           chmod 600 "$tmp" && mv -fT -- "$tmp" "$link_file"; }; then
+        rm -f -- "$tmp"
+        warn "未能刷新 $link_file，请勿使用旧文件"
+    fi
+}
+
+read_config() {
+    local line prefix='Description=tsubasa TUN VPN (' candidate lo hi
+    [[ -f $env_file ]] || die '未找到已有配置，请先部署'
+    port= password= saved_range= saved_obfs=0 name=tsubasa
+    load_firewall
+    reuse_password
+    [[ -n $password ]] || die '已有配置缺少密码'
+    reuse_port
+    [[ -n $port ]] || die '已有配置缺少监听端口，请检查 TSUBASA_FLAGS'
+    client_port=$port
+    client_range=$saved_range
+    obfs=$saved_obfs
+    if [[ $old_redirect != - ]]; then
+        lo=${old_redirect%:*}
+        hi=${old_redirect#*:}
+        valid_port "$lo" && valid_port "$hi" && (( 10#$lo < 10#$hi )) ||
+            die "防火墙跳跃段无效：$fw_file"
+        [[ -z $saved_range ]] && (( 10#$old_port == port )) ||
+            die '防火墙转发目标与监听配置不一致'
+        lo=$((10#$lo))
+        hi=$((10#$hi))
+        client_range=$lo-$hi
+        if (( port < lo || port > hi )); then client_port=$lo; fi
+    fi
+    if [[ -r $unit ]]; then
+        while IFS= read -r line || [[ -n $line ]]; do
+            if [[ $line == "$prefix"*')' ]]; then
+                candidate=${line#"$prefix"}
+                candidate=${candidate%')'}
+                if [[ -n $candidate && ! $candidate =~ [[:cntrl:]] ]]; then
+                    name=${candidate//%%/%}
+                fi
+                break
+            fi
+        done < "$unit"
+    fi
+}
+
+show_config() {
+    local state
+    (( EUID == 0 )) || die '查看配置需要 root'
+    lock_files
+    read_config
+    state=$(systemctl is-active "$service" 2>/dev/null) || :
+    printf '服务状态：%s（%s）\n' "$service" "${state:-无法查询}"
+    if ! systemctl is-enabled --quiet "$service" 2>/dev/null; then
+        warn '服务未启用或无法查询启用状态'
+    fi
+    print_client_config
+}
+
+restart_active() {
+    systemctl restart "$service" && sleep 2 && systemctl is-active --quiet "$service"
+}
+
+change_password() {
+    local answer backup
+    lock_deployment
+    read_config
+    need base64
+    need curl
+    need sed
+    need od
+    need tr
+    menu_read '新密码（不回显；回车随机生成）：' secret
+    [[ ! $answer =~ [[:cntrl:]] ]] || die '密码不能含控制字符'
+    password=$answer
+    if [[ -z $password ]]; then
+        password=$(od -An -N12 -tx1 /dev/urandom | tr -d '[:space:]')
+        [[ ${#password} == 24 ]] || die '随机密码生成失败'
+    fi
+    menu_read '确认换密码并重启？[y/N]：'
+    [[ $answer == [yY] ]] || return 0
+    work=$(mktemp -d "$conf/.rotate.XXXXXX")
+    backup=$(mktemp "$env_file.bak-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
+    install -o root -g root -m 600 "$env_file" "$backup"
+    # 预备回滚副本；只过滤密码赋值，其他行（特别是 FLAGS）不解析、不重写。
+    install -o root -g root -m 600 "$backup" "$work/old"
+    { password_line; sed '/^[[:blank:]]*TSUBASA_PASSWORD[[:blank:]]*=/d' "$backup"; } > "$work/new"
+    chown root:root "$work/new"
+    chmod 600 "$work/new"
+    mv -fT -- "$work/new" "$env_file"
+    if ! restart_active; then
+        mv -fT -- "$work/old" "$env_file" || die "无法恢复配置；备份：$backup"
+        restart_active || die "旧配置已恢复但重启失败；备份：$backup"
+        die '换密码失败；已恢复旧配置并重启'
+    fi
+    printf '密码已更新；旧配置备份：%s\n' "$backup"
+    print_client_config
+}
+
+change_port() {
+    local mode port_text answer
+    lock_deployment
+    read_config
+    port= client_range= client_port=
+    port_menu change
+    printf '新端口：%s；保留节点名、密码和 Obfs。将重新编译并重启。\n' "$port_text" >&8
+    menu_read '确认重新部署？[y/N]：'
+    [[ $answer == [yY] ]] || return 0
+    deploy locked
+}
+
+menu_action() {
+    local answer
+    case $1 in
+        1) show_config ;;
+        2) change_password ;;
+        3) change_port ;;
+        4)
+            lock_deployment
+            local rc=0
+            restart_active || rc=1
+            systemctl --no-pager status "$service" || rc=1
+            return "$rc" ;;
+        5) journalctl -u "$service" -n 100 --no-pager ;;
+        6) deployment_menu; deploy ;;
+        7)
+            menu_read '确认卸载服务并删除当前配置？[y/N]：'
+            [[ $answer == [yY] ]] || return 0
+            menu_read '再次确认：输入 UNINSTALL 执行卸载：'
+            [[ $answer == UNINSTALL ]] || return 0
+            uninstall_service
+            exit 80 ;;
+    esac
+}
+
+management_menu() {
+    local answer rc
+    (( EUID == 0 )) || die '管理服务需要 root'
+    while :; do
+        printf '\n%s\n' 'Tsubasa 管理菜单' >&8
+        printf '%s\n' '  1) 查看配置与导入链接' '  2) 换密码' '  3) 换端口/端口段' \
+            '  4) 重启服务' '  5) 查看最近 100 行日志' '  6) 重新部署/修改配置' \
+            '  7) 卸载' '  0) 退出' >&8
+        menu_read '选择 [0–7，回车=1]：'
+        answer=${answer:-1}
+        case $answer in
+            0) return 0 ;;
+            [1-7]) ;;
+            *) warn '请选择 0–7'; continue ;;
+        esac
+        # 不把子进程放进 if/||：否则 Bash 会连同函数体一起抑制 errexit。
+        set +e
+        ( set -e; trap cleanup EXIT; menu_action "$answer" )
+        rc=$?
+        set -e
+        if [[ $answer == 7 && $rc == 80 ]]; then return 0; fi
+        if (( rc )); then warn "操作未成功（退出码 $rc）"; fi
+    done
+}
+
+install_manager() {
+    local tmp
+    tmp=$(mktemp "$manager.tmp.XXXXXX") || { warn '无法创建管理命令临时文件'; return 0; }
+    if { if [[ -n $script_file ]]; then
+             cp -- "$script_file" "$tmp"
+         else
+             curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 "$installer" -o "$tmp"
+         fi; } && [[ -s $tmp ]] && bash -n "$tmp" && chown root:root "$tmp" &&
+        chmod 755 "$tmp" && mv -fT -- "$tmp" "$manager"; then
+        printf '管理菜单：sudo tsubasa-manage；查看链接：sudo tsubasa-manage --show\n'
+    else
+        rm -f -- "$tmp"
+        warn '管理命令未更新；可重跑安装脚本管理服务'
+    fi
+}
+
+if (( uninstall )); then uninstall_service; exit 0; fi
+if (( show )); then show_config; exit 0; fi
+if (( !install_option && !non_interactive )); then
+    # /dev/tty 节点可能存在但进程没有控制终端，以实际打开结果为准。
+    if { exec 8<>/dev/tty; } 2>/dev/null; then
+        if [[ -t 8 ]]; then
+            if [[ -f $env_file ]]; then management_menu; exit 0; fi
+            deployment_menu
+        else
+            warn '无可用控制终端，按非交互默认配置部署'
+        fi
+        exec 8>&-
+    else
+        warn '无可用控制终端，按非交互默认配置部署'
+    fi
 fi
-if [[ -n $client_range ]]; then
-    printf '入口端口已固定；用相同端口参数重复运行或升级时不变。\n'
-else
-    printf '端口已固定；不指定新端口或端口段时，重复运行或升级会复用该端口。\n'
-fi
-printf '\n客户端填写：\n  节点名：%s\n  服务器：%s\n  端口：%s\n' "$name" "$server_ip" "$client_port"
-if [[ -n $client_range ]]; then
-    printf '  Port Range：%s\n  Port Hop Seconds：30\n' "$client_range"
-fi
-printf '  FEC：开\n  Obfs：%s\n  Paths：4\n  密码：%s\n' "$obfs_text" "$password"
-printf '请妥善保存密码；本次部署只在此处显示一次。公网 IP 探测不验证入站可达性。\n'
-printf '\n卸载：curl -fsSL %s | sudo bash -s -- --uninstall\n' "$installer"
+deploy
