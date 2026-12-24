@@ -39,7 +39,7 @@ curl -fsSL https://raw.githubusercontent.com/3915610/tsubasa/main/deploy/install
 
 ## 端口跳跃
 
-跳跃由**客户端定时发起**：每到 `Port Hop Seconds` 指定的间隔，新会话的握手目的端口便推进到 `Port Range` 内的下一个端口，段尾回绕。Android 客户端从 `versionCode 249` 起到点即跳，空闲时也跳。先建立新会话，再让旧会话排空（make-before-break），正常轮换不会中断已有数据流；新握手失败时保留已有会话。
+跳跃由**客户端定时发起**：每到 `Port Hop Seconds` 指定的间隔，新会话的握手目的端口便推进到 `Port Range` 内的下一个端口，段尾回绕。Android 客户端从 `versionCode 250` 起到点即跳，空闲时也跳。先建立新会话，再让旧会话排空（make-before-break），正常轮换不会中断已有数据流；新握手失败时保留已有会话。
 
 | 服务端范围 | 服务端行为 | 客户端示例 |
 | --- | --- | --- |
