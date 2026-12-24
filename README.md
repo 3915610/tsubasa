@@ -12,6 +12,47 @@
 - `Paths=1` 时同样可跳（单 flow 新会话换端口）。
 - 默认关闭：间隔为 0 时不启动跳跃定时器，拨号行为与未改版完全一致。只填端口段不填间隔只做校验、不启用。
 
+## 一键部署（服务端）
+
+在 Linux 服务端执行。默认监听 `15300–15307/UDP`（8 个端口逐一绑定）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/3915610/tsubasa/main/deploy/install.sh | sudo bash -s --
+```
+
+大段示例：只监听 `15300/UDP`，用 IPv4 iptables `REDIRECT` 将 `30000–50000/UDP` 转到该入口：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/3915610/tsubasa/main/deploy/install.sh | sudo bash -s -- --range 30000-50000
+```
+
+也可以先审阅脚本，再在克隆的仓库中运行 `sudo bash deploy/install.sh [参数]`。两种方式都会克隆本仓库 `main` 分支并静态编译。脚本优先使用已安装的 Go 1.23 或更高版本，否则下载官方 Go 1.23.4 作为引导工具链；`GOTOOLCHAIN=auto` 会按 `go.mod` 选择所需版本（当前要求 Go 1.27.3）。若所需版本尚未发布或无法下载，安装会报错，不会下调 `go.mod`。
+
+| 参数 | 说明 |
+| --- | --- |
+| `--port PORT` | 入口 UDP 端口，默认 `15300`。 |
+| `--range A-B` | 不传则监听 `PORT` 到 `PORT+7`。指定段包含最多 64 个端口时逐口监听，`--port` 必须在段内；超过 64 个端口时，只监听入口并将整段重定向到入口。 |
+| `--range none` | 只监听入口端口，不启用端口跳跃。 |
+| `--password PASS` | 指定密码。不传则复用已有密码；首次部署随机生成 24 位密码。建议不传，避免密码出现在命令历史或进程参数中。 |
+| `--name NAME` | 节点显示名，默认 `tsubasa`。 |
+| `--no-obfs` | 关闭 Obfs；默认开启，客户端须与服务端一致。 |
+
+安装成功后，按终端输出填写客户端并保存密码。启用端口段时，`Port Hop Seconds` 填 `30`；单端口时，`Port Range` 留空、间隔填 `0`。大段模式下，如果入口不在跳跃段内，脚本会推荐用段首作为客户端端口。`FEC` 开启，`Paths` 填 `4`。
+
+### 卸载
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/3915610/tsubasa/main/deploy/install.sh | sudo bash -s -- --uninstall
+```
+
+卸载会停用服务，删除 unit、当前配置、二进制和安装器添加的防火墙规则，保留配置备份与日志。重复运行安装命令可升级或重配，旧配置会备份为 `/etc/tsubasa/tun.env.bak-*`；备份含密码，请按需清理。
+
+### 注意事项
+
+- 需要 root、systemd、`/dev/net/tun`，以及 `git`、`curl`、`ip`、`iptables` 等命令。网关模式会开启 IPv4 转发并配置 NAT，请在自己管理的服务器上部署。
+- 入口和整个跳跃段内不要运行其他 UDP 服务。大段重定向发生在 `INPUT` 之前，所以主机防火墙放行的是转换后的入口；**云厂商安全组仍需放行公网 UDP 入口和整个对外端口段**。
+- 脚本配置 IPv4 iptables；如果 UFW 已启用，也会同步放行实际监听端口或小段。已安装 `iptables-persistent` 时脚本会尝试保存规则，否则请按提示持久化，避免重启后规则丢失。
+
 ## 用法
 
 ### 服务端
