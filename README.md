@@ -5,7 +5,7 @@
 | 用途 | 仓库 | 下载 / 使用 |
 | --- | --- | --- |
 | Android 客户端 | [3915610/nekobox-tsubasa](https://github.com/3915610/nekobox-tsubasa) | [下载 APK（Releases）](https://github.com/3915610/nekobox-tsubasa/releases) |
-| Windows 客户端 | [3915610/v2rayN](https://github.com/3915610/v2rayN) | [下载 Windows x64 ZIP（Releases）](https://github.com/3915610/v2rayN/releases) |
+| Windows / macOS 客户端 | [3915610/v2rayN](https://github.com/3915610/v2rayN) | [下载 Windows x64 / macOS ZIP（Releases，macOS 未真机验）](https://github.com/3915610/v2rayN/releases) |
 | 服务端协议与一键部署 | [3915610/tsubasa](https://github.com/3915610/tsubasa) | 见下方一键部署命令 |
 
 服务端一键部署（Linux，root 执行）：
@@ -14,7 +14,7 @@
 curl -fsSL https://raw.githubusercontent.com/3915610/tsubasa/main/deploy/install.sh | sudo bash -s --
 ```
 
-部署完成后把输出的 `tsubasa://import/v1/…` 导入链接粘贴到 Android 或 Windows 客户端即可。
+部署完成后把输出的 `tsubasa://import/v1/…` 导入链接粘贴到 Android、Windows 或 macOS 客户端即可。
 
 本仓库提供支持客户端端口跳跃的 Tsubasa 协议实现，以及 Linux 服务端一键部署脚本 `deploy/install.sh`。
 
