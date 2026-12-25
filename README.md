@@ -1,5 +1,21 @@
 # Tsubasa
 
+## 相关仓库
+
+| 用途 | 仓库 | 下载 / 使用 |
+| --- | --- | --- |
+| Android 客户端 | [3915610/nekobox-tsubasa](https://github.com/3915610/nekobox-tsubasa) | [下载 APK（Releases）](https://github.com/3915610/nekobox-tsubasa/releases) |
+| Windows 客户端 | [3915610/v2rayN](https://github.com/3915610/v2rayN) | [下载 Windows x64 ZIP（Releases）](https://github.com/3915610/v2rayN/releases) |
+| 服务端协议与一键部署 | [3915610/tsubasa](https://github.com/3915610/tsubasa) | 见下方一键部署命令 |
+
+服务端一键部署（Linux，root 执行）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/3915610/tsubasa/main/deploy/install.sh | sudo bash -s --
+```
+
+部署完成后把输出的 `tsubasa://import/v1/…` 导入链接粘贴到 Android 或 Windows 客户端即可。
+
 本仓库提供支持客户端端口跳跃的 Tsubasa 协议实现，以及 Linux 服务端一键部署脚本 `deploy/install.sh`。
 
 **[下载 Android 客户端：3915610/nekobox-tsubasa Releases](https://github.com/3915610/nekobox-tsubasa/releases)** · **[客户端配置说明](https://github.com/3915610/nekobox-tsubasa)** · **[查看部署脚本](https://github.com/3915610/tsubasa/blob/main/deploy/install.sh)**
@@ -7,7 +23,7 @@
 ## 特性速览
 
 - **固定端口或端口跳跃**：默认使用一个随机选定的固定 UDP 端口；需要跳跃时，小段逐口监听，大段单口监听并重定向。
-- **部署与管理**：中文菜单支持首次安装和日常管理；也可传参非交互部署。部署完成后生成 Android 客户端导入链接。
+- **部署与管理**：中文菜单支持首次安装和日常管理；也可传参非交互部署。部署完成后生成客户端导入链接（Android / Windows 通用）。
 - **会话切换与恢复**：端口轮换采用先建后拆；silent 检测触发重连时，恢复会话不继承旧 FEC / rate 状态，并重发 keepalive / Tell，降低握手成功但数据传输未恢复的风险。
 
 ## 一键部署
@@ -31,7 +47,7 @@ curl -fsSL https://raw.githubusercontent.com/3915610/tsubasa/main/deploy/install
 ## 快速开始与日常管理
 
 1. **放行公网 UDP**：固定单端口只需放行入口；跳跃模式须在云安全组放行对外端口段和入口。
-2. **导入客户端**：复制终端输出的整条 `tsubasa://import/v1/…` 链接到 NekoBox 导入，选择节点并连接。链接也保存在 `/etc/tsubasa/client-link.txt`（`root:root`，权限 `600`）。**链接含密码，请勿公开。**
+2. **导入客户端**：复制终端输出的整条 `tsubasa://import/v1/…` 链接到 Android 或 Windows 客户端导入，选择节点并连接。链接也保存在 `/etc/tsubasa/client-link.txt`（`root:root`，权限 `600`）。**链接含密码，请勿公开。**
 3. **管理服务**：运行 `sudo tsubasa-manage`。已有配置时，重跑无参数安装命令也会进入管理菜单，可查看配置与导入链接、换密码、换端口或端口段、重启服务、查看日志、重新部署或卸载。
 4. **只查看当前配置与链接**：运行 `sudo tsubasa-manage --show`，无需重新编译或重启。换密码或端口后，请使用新链接更新客户端。
 
