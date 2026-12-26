@@ -104,13 +104,23 @@ func TestRebuildTakesWhatItNeeds(t *testing.T) {
 			seed, coded := blk.Repair(r)
 			reps = append(reps, Repair{Seed: seed, Coded: coded})
 		}
-		if Rebuild(have, reps[:lost-1], blk.E()) != nil {
+		if Rebuild(have, reps[:lost-1], blk.E(), func(int, []byte) { t.Fatalf("trial %d: emit called on incomplete rebuild", trial) }) {
 			t.Fatalf("trial %d: rebuilt %d sources from %d repairs", trial, lost, lost-1)
 		}
-		if lost > 1 && Rebuild(have, append(append([]Repair(nil), reps[:lost-1]...), reps[0]), blk.E()) != nil {
+		if lost > 1 && Rebuild(have, append(append([]Repair(nil), reps[:lost-1]...), reps[0]), blk.E(), func(int, []byte) { t.Fatalf("trial %d: emit called with duplicate repair", trial) }) {
 			t.Fatalf("trial %d: rebuilt with a repair given twice in place of another", trial)
 		}
-		got := Rebuild(have, append([]Repair{reps[0]}, reps...), blk.E())
+		got := make(map[int][]byte, lost)
+		prev := -1
+		if !Rebuild(have, append([]Repair{reps[0]}, reps...), blk.E(), func(i int, p []byte) {
+			if i <= prev {
+				t.Fatalf("trial %d: indices out of order (%d after %d)", trial, i, prev)
+			}
+			prev = i
+			got[i] = append([]byte(nil), p...)
+		}) {
+			t.Fatalf("trial %d: rebuild failed", trial)
+		}
 		if len(got) != lost {
 			t.Fatalf("trial %d: %d of %d missing sources rebuilt", trial, len(got), lost)
 		}
@@ -162,7 +172,7 @@ func TestBlockOfFewLengthsRepairsAsTheFieldDoes(t *testing.T) {
 				t.Fatalf("%s, sources of %v bytes: kept where they are %v", name, sizes, inPlace)
 			}
 			for i, rep := range blk.Repairs(5, 6) {
-				c := genCoeffsMixed(repairSeed(0, 5+i), len(src))
+				c := genCoeffsMixed(RepairSeed(0, 5+i), len(src))
 				want := make([]byte, blk.E())
 				for s, sym := range padded(src, blk.E()) {
 					for x := range want {

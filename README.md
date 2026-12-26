@@ -18,6 +18,8 @@ curl -fsSL https://raw.githubusercontent.com/3915610/tsubasa/main/deploy/install
 
 本仓库提供支持客户端端口跳跃的 Tsubasa 协议实现，以及 Linux 服务端一键部署脚本 `deploy/install.sh`。
 
+**版本兼容性**：已同步上游 312.25，与 310 同代互通；为获得本次速度提升，建议客户端和服务端都升级到 312.25。
+
 **[下载 Android 客户端：3915610/nekobox-tsubasa Releases](https://github.com/3915610/nekobox-tsubasa/releases)** · **[客户端配置说明](https://github.com/3915610/nekobox-tsubasa)** · **[查看部署脚本](https://github.com/3915610/tsubasa/blob/main/deploy/install.sh)**
 
 ## 特性速览
@@ -25,6 +27,9 @@ curl -fsSL https://raw.githubusercontent.com/3915610/tsubasa/main/deploy/install
 - **固定端口或端口跳跃**：默认使用一个随机选定的固定 UDP 端口；需要跳跃时，小段逐口监听，大段单口监听并重定向。
 - **部署与管理**：中文菜单支持首次安装和日常管理；也可传参非交互部署。部署完成后生成客户端导入链接（Android / Windows 通用）。
 - **会话切换与恢复**：端口轮换采用先建后拆；silent 检测触发重连时，恢复会话不继承旧 FEC / rate 状态，并重发 keepalive / Tell，降低握手成功但数据传输未恢复的风险。
+- **速度与多路径**：312.25 大幅提升下载速度，streams 可走多路径。Fake-TCP 速度也有提升，并支持 IPv6 和多路径；transport 支持 `auto` 自动选择模式。
+- **会话外观**：obfs 和 look 均由客户端单侧决定，服务端自动识别，无需两端配置一致。客户端可用 `-look quic` 启用浏览器式会话。
+- **TCP 转发**：TCP 套隧道已移除。TCP 流量改走 streams，服务端使用 `-streams`；旧参数 `-tcp-listen` 不再支持。
 
 ## 一键部署
 
@@ -64,6 +69,8 @@ curl -fsSL https://raw.githubusercontent.com/3915610/tsubasa/main/deploy/install
 
 只填范围不会启动客户端跳跃。间隔 `0` 表示关闭，非零间隔至少为 `5` 秒；`Paths=1` 也可跳跃。命令行客户端的对应选项为 `-port-range 15300-15307 -port-hop 30s`。
 
+**PortHop 与普通 Hop 的区别**：本项目的 `-port-hop` / `-port-range` 用于按端口段跳跃；上游 `-hop` 用于会话轮换，默认 look 下的轮换间隔为 `15m`。两套选项并存，但不叠加执行：启用 PortHop 时，客户端入口会抑制普通 Hop。
+
 **服务端必须覆盖客户端填写的整个段。** 未被监听或重定向的端口收不到握手。切回单端口时，客户端也应清空 `Port Range`，并将 `Port Hop Seconds` 设为 `0`。
 
 ## 非交互部署与参数
@@ -83,15 +90,28 @@ curl -fsSL https://raw.githubusercontent.com/3915610/tsubasa/main/deploy/install
 | `--range none` | 显式使用固定单端口，移除安装器配置的旧跳跃规则。 |
 | `--password PASS` | 指定节点密码。建议使用交互输入或自动生成，避免密码留在命令历史或进程参数中。 |
 | `--name NAME` | 设置节点显示名，默认 `tsubasa`。 |
-| `--no-obfs` | 关闭 Obfs；客户端须使用相同设置。 |
+| `--no-obfs` | 关闭部署配置中的 Obfs。312.25 实际是否使用 obfs 由客户端决定，服务端自动识别。 |
 | `--show` | 单独使用，查看配置并刷新导入链接，不编译、不重启。 |
 | `--uninstall` | 卸载服务并清理安装器添加的防火墙规则，保留配置备份和日志；不要与部署选项混用。 |
 
 **升级时保留跳跃**：重新部署时在菜单中选择原端口段和入口，或再次传入原 `--range A-B` 及显式指定的 `--port`。非交互部署省略 `--range` 会切回单端口。
 
+以下为 **312.25 协议程序的命令行参数**，不是 `deploy/install.sh` 的部署选项：
+
+| 参数 | 说明 |
+| --- | --- |
+| `-obfs` | 服务端保留此参数以兼容旧命令行；不要求客户端使用相同设置。 |
+| `-look quic` | 客户端选择浏览器式会话，服务端自动识别。 |
+| `-hop` | 设置普通会话轮换间隔；默认 look 下为 `15m`。 |
+| `-streams` | 服务端启用 streams 承载 TCP；从旧配置升级时不再使用 `-tcp-listen`。 |
+| `-conn-window` | 新增的服务端 streams 连接窗口参数，默认 `64M`。 |
+| `-max-rate` | 新增的速率上限参数。 |
+| `-look-site` | 新增的 look 站点参数。 |
+| `-tail-repair` | 新增的尾部修复参数。 |
+
 ## 已知限制
 
-- 端口跳跃适用于 UDP，不适用于 fake-TCP。若整个 IP 或整段 UDP 都被限速，轮换端口没有帮助；首次握手的入口不可达时，也不能依靠定时跳跃恢复冷启动。
+- 端口跳跃适用于 UDP，与 Fake-TCP（`faketcp`）不兼容。transport 设为 `auto` 时，若实际使用 Fake-TCP，则不执行端口跳跃。若整个 IP 或整段 UDP 都被限速，轮换端口没有帮助；首次握手的入口不可达时，也不能依靠定时跳跃恢复冷启动。
 - 大段 `REDIRECT` 会截走段内的其他 UDP 流量。选段前请确认没有其他服务占用，并按脚本提示持久化防火墙规则，以免重启后转发失效。
 - 云安全组位于主机重定向之前。大段模式下，即使主机只监听一个入口，也不能只在云安全组放行这一个端口。
 

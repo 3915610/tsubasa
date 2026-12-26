@@ -6,6 +6,7 @@ umask 077
 export LC_ALL=C
 
 repo=https://github.com/3915610/tsubasa
+TSUBASA_VERSION=312.25
 installer=https://raw.githubusercontent.com/3915610/tsubasa/main/deploy/install.sh
 service=tsubasa-tun.service
 unit=/etc/systemd/system/$service
@@ -560,7 +561,7 @@ printf 'go.mod 要求 Go %s，正在选择工具链…\n' "$required"
 "$go_cmd" version ||
     die "无法选择工具链；请检查 Go $required 是否已发布、Go 模块代理与校验服务是否可达，或预装满足要求的 Go"
 CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOFLAGS='' \
-    "$go_cmd" build -mod=readonly -buildmode=exe -trimpath -ldflags '-s -w' \
+    "$go_cmd" build -mod=readonly -buildmode=exe -trimpath -ldflags "-s -w -X github.com/AFK-in-RL/tsubasa/version.Version=${TSUBASA_VERSION}" \
     -o "$work/tsubasa-tun" ./cmd/tsubasa-tun ||
     die "编译 cmd/tsubasa-tun 失败（go.mod 要求 Go $required）；旧服务未被修改"
 
