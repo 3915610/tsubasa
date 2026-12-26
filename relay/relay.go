@@ -3495,7 +3495,7 @@ func (c *Client) pumpWire(ctx context.Context) {
 		}
 		c.mu.Unlock()
 		if rb != nil && l != nil && l.ID() != rbLink {
-			rb.Reset() // session changed: the peer's sequence space restarts at 0
+			rb.FlushAndReset(deliver) // finish the old sequence space before reading the new wire
 			rbLink = l.ID()
 		}
 		var due time.Time

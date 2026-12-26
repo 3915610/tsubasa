@@ -137,9 +137,20 @@ func (b *Buffer) AcceptLate(window time.Duration) {
 	}
 }
 
-// Reset returns the buffer to its start sequence and drops anything held. Call it
-// when the underlying session re-handshakes, since the peer's sequence space
-// restarts (otherwise the fresh low sequences look like old packets).
+// FlushAndReset delivers the remaining packets of the old sequence space
+// before starting the new one. Walk offsets rather than comparing sequence
+// numbers: a span can cross zero. No late-delivery records need to be made.
+func (b *Buffer) FlushAndReset(emit func([]byte)) {
+	for i := uint32(0); i < b.span; i++ {
+		s := &b.ring[(b.head+i)&b.mask]
+		if s.full {
+			emit(s.payload)
+		}
+	}
+	b.Reset()
+}
+
+// Reset returns the buffer to its start sequence and drops anything held.
 func (b *Buffer) Reset() {
 	b.head, b.held, b.span, b.since = b.start, 0, 0, time.Time{}
 	clear(b.ring)

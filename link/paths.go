@@ -322,7 +322,7 @@ func (ps *pathSet) pick() uint8 {
 // now: those that answer and whose way out has been timed. The connection has an
 // account of each and chooses for each packet (stream, lane.go); most is how many of
 // them data may be spread over. Before the one in use has been timed, and with a peer
-// that takes what comes to be of one path (crypto.Cap312), it is that one. doubt is
+// without crypto.Cap312, it is that one. doubt is
 // those of them, a bit each, by which nothing should go for now, and never all.
 func (l *Link) StreamPaths(room []uint8) (paths []uint8, most int, doubt uint32) {
 	ps := &l.ps

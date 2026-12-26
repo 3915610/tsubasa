@@ -236,8 +236,11 @@ func (l *lane) look(c *Conn, p *cc.Estimator) {
 // laneGone gives up what is on its way on a path the tunnel no longer has, or that
 // answers nothing: it is made good on the others.
 func (c *Conn) laneGone(l *lane) {
+	// A port hop replaces the account, not necessarily the bottleneck.
+	// Keep helps and the trial backoff. Raw out samples belong to the
+	// old flow's clock; a continuous yielding interval ends here too.
 	l.path, l.open, l.quietDue, l.outN = nil, nil, time.Time{}, 0
-	l.helps, l.pinned, l.tryAt, l.tryIn = false, time.Time{}, time.Time{}, 0 // the next flow under its number is another
+	l.pinned = time.Time{}
 	if l.id < uint8(len(c.ways)) {
 		c.ways[l.id] = c.pn + 1
 	}

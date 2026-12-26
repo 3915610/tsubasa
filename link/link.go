@@ -463,7 +463,7 @@ func (l *Link) SetWindow(win sizing.Window, maxWire int) error {
 	return nil
 }
 
-// SetRedundancy sets the repairs emitted per generation.
+// SetRedundancy records the peer's requested repairs per generation.
 func (l *Link) SetRedundancy(n int) {
 	l.mu.Lock()
 	if n < 0 {
@@ -496,21 +496,23 @@ func (l *Link) InheritFEC(old *Link) {
 	l.wide.Store(old.wide.Load())
 }
 
-// InheritRate has the path the link's streams keep to start from what old's
-// account measured of its path, carefully (cc.Estimator.Resume): a session
-// made in old's place, to the same peer, found the rate again from the
-// initial window, under streams that went on across it. A round trip unlike
-// the remembered one says the path is another, and a jump that loses or
-// grows a queue retreats.
+// InheritRate starts each replacement account from the measurements for that
+// path ID alone. Resume checks whether the new flow can use the remembered
+// rate; never use another path's bandwidth to fill a missing measurement.
 func (l *Link) InheritRate(old *Link) {
-	var best cc.Resume
-	for _, p := range old.paths {
-		if r, ok := p.est.Retained(); ok && r.Bandwidth > best.Bandwidth {
-			best = r
+	inheritPathRates(len(old.paths), len(l.paths),
+		func(id int) (cc.Resume, bool) { return old.paths[id].est.Retained() },
+		func(id int, r cc.Resume) { l.paths[id].est.Resume(r) },
+	)
+}
+
+// Path IDs index the accounts. A path present on only one side, or one that
+// has never measured a rate, cannot contribute a hint.
+func inheritPathRates(oldN, newN int, retained func(int) (cc.Resume, bool), resume func(int, cc.Resume)) {
+	for id := 0; id < min(oldN, newN); id++ {
+		if r, ok := retained(id); ok {
+			resume(id, r)
 		}
-	}
-	if best.Bandwidth > 0 {
-		l.Steady().Resume(best)
 	}
 }
 
@@ -699,7 +701,7 @@ func (l *Link) Encode(app []byte) ([][]byte, error) {
 		l.genGap = 0 // a pause: nothing is known yet of what comes after it
 	}
 	l.genLast = now
-	alone := limit <= l.maxGen && l.aloneLocked(len(app), now)
+	alone := limit > 1 && limit <= l.maxGen && l.enc.Pending() == 0 && len(inners) == 1 && l.aloneLocked(len(app), now)
 	for _, f := range inners {
 		if l.enc.Pending() == 0 {
 			l.genFrom = now
@@ -755,14 +757,18 @@ const (
 	aloneRoom = 100 * time.Millisecond
 )
 
-// aloneLocked says whether a datagram of n bytes, that goes now, is to have repairs of its own.
+// aloneLocked admits an isolated single source. Reduce the payload budget by
+// the number of datagrams its generation will send, including the held repair.
+// This is a rate discount, not a measurement of padding or transport headers.
 // Caller must hold l.mu.
 func (l *Link) aloneLocked(n int, now time.Time) bool {
 	at := l.alone
 	if at.Before(now) {
 		at = now
 	}
-	at = at.Add(time.Duration(n) * time.Second / aloneRate)
+	copies := 1 + l.genRepairsLocked(1, 1)
+	budget := max(1, aloneRate/copies)
+	at = at.Add(time.Duration(max(n, 1)) * time.Second / time.Duration(budget))
 	if at.After(now.Add(aloneRoom)) {
 		return false
 	}
@@ -1104,14 +1110,29 @@ const SparseGen = 4
 // generation a third of the first second of a call came late, with 30 % lost each way.
 const firstRepairs = 3
 
-// closeGenLocked closes the open generation and returns its repair symbols (not
-// yet sealed), more of them than were asked for. Caller must hold l.mu.
-func (l *Link) closeGenLocked(more int) []repairItem {
-	k, r := l.enc.Pending(), l.redundancy
+// genRepairsLocked returns the total initial repair count, including any
+// delayed repair. The peer sizes its request for a typical generation, not
+// necessarily a full one: cap that request, don't rescale an already sparse
+// request by k/maxGen. Leave full and widened generations alone.
+func (l *Link) genRepairsLocked(k, more int) int {
+	r := l.redundancy
 	if !l.wanted && k <= SparseGen {
 		r = max(r, firstRepairs)
 	}
-	metas, coded := l.enc.Seal(r + more)
+	total := r + more
+	if l.wanted && k > 0 && k < l.maxGen {
+		// A single source can afford two immediate repairs and a delayed
+		// third. Larger partial generations get at most k+1 in total.
+		total = min(total, max(3, k+1))
+	}
+	return total
+}
+
+// closeGenLocked closes the open generation and returns its repair symbols
+// (not yet sealed). Caller must hold l.mu.
+func (l *Link) closeGenLocked(more int) []repairItem {
+	k := l.enc.Pending()
+	metas, coded := l.enc.Seal(l.genRepairsLocked(k, more))
 	if l.harqOn { // every source sent earns HARQ a share of a repair, up to a burst
 		if l.harqTokens += l.harq.Share * float64(k); l.harqTokens > harqBurst {
 			l.harqTokens = harqBurst
@@ -1321,7 +1342,7 @@ func (l *Link) PeerGenerationSize() float64 {
 	return l.dec.SourceK()
 }
 
-// Redundancy is the repairs per generation this end currently emits.
+// Redundancy is the generation quota, before the partial-generation cap.
 func (l *Link) Redundancy() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
