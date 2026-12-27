@@ -636,6 +636,8 @@ if [[ -n $old_input && ( $old_input != "$input" || $old_redirect != "$redirect" 
 fi
 
 install -o root -g root -m 755 "$work/tsubasa-tun" "$binary"
+install -o root -g root -m 644 "$work/src/LICENSE" "$conf/LICENSE"
+install -o root -g root -m 644 "$work/src/NOTICE" "$conf/NOTICE"
 install -o root -g root -m 600 "$work/tun.env" "$env_file"
 install -o root -g root -m 644 "$work/$service" "$unit"
 # 先记录新规则参数，保证即使添加中途失败，下次重配或卸载也能清理。
